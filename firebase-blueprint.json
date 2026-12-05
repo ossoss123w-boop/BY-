@@ -1,0 +1,514 @@
+{
+  "entities": {
+    "Invite": {
+      "title": "Invite",
+      "description": "Private circle invitation code managed by Oussama (admin)",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "label", "active", "createdBy", "createdAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Approved friend profile inside the private By Oussama circle (no PII stored)",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_.]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"]
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "followersCount": {
+          "type": "number"
+        },
+        "followingCount": {
+          "type": "number"
+        },
+        "postsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "photoURL",
+        "bio",
+        "role",
+        "inviteCode",
+        "visibility",
+        "followersCount",
+        "followingCount",
+        "postsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPrivate": {
+      "title": "MemberPrivate",
+      "description": "Isolated PII record for a circle member",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Friend follow relationship inside the circle",
+      "type": "object",
+      "properties": {
+        "followerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["followerId", "targetId", "visibility", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Photo, video, reel, audio, or file post shared in the private circle",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["post", "reel"]
+        },
+        "mediaItems": {
+          "type": "array"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 2200
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "likesCount": {
+          "type": "number"
+        },
+        "commentsCount": {
+          "type": "number"
+        },
+        "repostsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorUsername",
+        "authorPhotoURL",
+        "kind",
+        "mediaItems",
+        "caption",
+        "location",
+        "visibility",
+        "likesCount",
+        "commentsCount",
+        "repostsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostInteraction": {
+      "title": "PostInteraction",
+      "description": "Like or repost record for a post",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "visibility", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment on a post or reel",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "postId",
+        "authorId",
+        "authorUsername",
+        "authorPhotoURL",
+        "text",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour story shared inside the private circle",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["image", "video", "audio", "file"]
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "bgColor": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["circle"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorUsername",
+        "authorPhotoURL",
+        "mediaUrl",
+        "mediaType",
+        "mimeType",
+        "caption",
+        "bgColor",
+        "visibility",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "SavedPost": {
+      "title": "SavedPost",
+      "description": "Bookmarked post saved by a member",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["postId", "savedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Activity alert for likes, comments, reposts, and follows",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "actorPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "type": {
+          "type": "string",
+          "enum": ["like", "comment", "repost", "follow"]
+        },
+        "postId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "postThumbUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "previewText": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "recipientId",
+        "actorId",
+        "actorUsername",
+        "actorPhotoURL",
+        "type",
+        "postId",
+        "postThumbUrl",
+        "previewText",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/Invite" },
+      "description": "Invitation codes controlled by Osama"
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Approved friend profiles in the private circle"
+    },
+    "/members/{memberId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/MemberPrivate" },
+      "description": "Isolated PII (email) for each member"
+    },
+    "/members/{memberId}/saves/{postId}": {
+      "schema": { "$ref": "#/entities/SavedPost" },
+      "description": "Posts saved by a member"
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Follow relationships between circle members"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Posts and Reels shared inside the private circle"
+    },
+    "/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostInteraction" },
+      "description": "Likes on a post or reel"
+    },
+    "/posts/{postId}/reposts/{userId}": {
+      "schema": { "$ref": "#/entities/PostInteraction" },
+      "description": "Reposts on a post or reel"
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments on a post or reel"
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "24-hour stories inside the private circle"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Activity notifications for circle members"
+    }
+  }
+}

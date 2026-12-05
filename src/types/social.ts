@@ -1,0 +1,113 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export const SCHEMA_LIMITS = {
+  usernameMin: 2,
+  usernameMax: 30,
+  usernamePattern: /^[a-zA-Z0-9_.]+$/,
+  displayNameMin: 1,
+  displayNameMax: 50,
+  bioMax: 200,
+  inviteCodeMin: 4,
+  inviteCodeMax: 32,
+  inviteCodePattern: /^[a-zA-Z0-9_-]+$/,
+  inviteLabelMax: 60,
+  captionMax: 2200,
+  locationMax: 80,
+  commentMax: 500,
+  storyCaptionMax: 220,
+  fileNameMax: 120,
+  previewTextMax: 140,
+} as const;
+
+export type MediaType = 'image' | 'video' | 'audio' | 'file';
+
+export interface MediaItem {
+  url: string;
+  mediaType: MediaType;
+  mimeType: string;
+  fileName: string;
+  aspectRatio?: string;
+}
+
+export interface Member {
+  uid: string;
+  username: string;
+  displayName: string;
+  photoURL: string;
+  bio: string;
+  role: 'admin' | 'member';
+  inviteCode: string;
+  visibility: 'circle';
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface Invite {
+  code: string;
+  label: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: Timestamp;
+}
+
+export interface Post {
+  id: string;
+  authorId: string;
+  authorUsername: string;
+  authorPhotoURL: string;
+  kind: 'post' | 'reel';
+  mediaItems: MediaItem[];
+  caption: string;
+  location: string;
+  visibility: 'circle';
+  likesCount: number;
+  commentsCount: number;
+  repostsCount: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface Comment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorUsername: string;
+  authorPhotoURL: string;
+  text: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
+}
+
+export interface Story {
+  id: string;
+  authorId: string;
+  authorUsername: string;
+  authorPhotoURL: string;
+  mediaUrl: string;
+  mediaType: MediaType;
+  mimeType: string;
+  caption: string;
+  bgColor: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
+  expiresAt: Timestamp;
+}
+
+export interface ActivityNotification {
+  id: string;
+  recipientId: string;
+  actorId: string;
+  actorUsername: string;
+  actorPhotoURL: string;
+  type: 'like' | 'comment' | 'repost' | 'follow';
+  postId: string;
+  postThumbUrl: string;
+  previewText: string;
+  read: boolean;
+  createdAt: Timestamp;
+}
+
+export type NavTab = 'home' | 'reels' | 'explore' | 'activity' | 'profile';

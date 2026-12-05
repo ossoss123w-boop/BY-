@@ -1,0 +1,6 @@
+{
+  "name": "By Oussama",
+  "description": "Red social privada para Oussama y sus amigos: fotos, vídeos, reels, historias, likes y comentarios sin chats.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
