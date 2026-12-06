@@ -148,29 +148,46 @@ function StageTileVideo({
       return;
     }
 
+    const playVideo = () => {
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          if (!tile.isSelf && el) {
+            el.muted = true;
+            void el.play().catch(() => {});
+            onAutoplayBlocked();
+          }
+        });
+      }
+    };
+
     el.srcObject = tile.stream;
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        if (!tile.isSelf && el) {
-          el.muted = true;
-          void el.play().catch(() => {});
-          onAutoplayBlocked();
-        }
-      });
-    }
+    playVideo();
 
     const checkFrame = () => {
       if (el.videoWidth > 0 && el.videoHeight > 0) {
         setHasVideoFrame(true);
       }
     };
+    const handleAddTrack = () => {
+      playVideo();
+      checkFrame();
+    };
+
     checkFrame();
     el.addEventListener('loadedmetadata', checkFrame);
+    el.addEventListener('loadeddata', checkFrame);
+    el.addEventListener('canplay', checkFrame);
+    el.addEventListener('playing', checkFrame);
     el.addEventListener('resize', checkFrame);
+    tile.stream.addEventListener('addtrack', handleAddTrack);
     return () => {
       el.removeEventListener('loadedmetadata', checkFrame);
+      el.removeEventListener('loadeddata', checkFrame);
+      el.removeEventListener('canplay', checkFrame);
+      el.removeEventListener('playing', checkFrame);
       el.removeEventListener('resize', checkFrame);
+      tile.stream?.removeEventListener('addtrack', handleAddTrack);
     };
   }, [onAutoplayBlocked, tile.isSelf, tile.stream]);
 
@@ -333,6 +350,9 @@ export function LiveRoomModal({
   } | null>(null);
   const commentsEndRef = useRef<HTMLDivElement | null>(null);
 
+  const [joinAttempt, setJoinAttempt] = useState(0);
+  const [connectingSlow, setConnectingSlow] = useState(false);
+
   // Outgoing sender WebRTC connections keyed by streamId (`${senderUid}__${receiverPeerId}`)
   const senderPcsRef = useRef<
     Map<
@@ -340,6 +360,8 @@ export function LiveRoomModal({
       {
         pc: RTCPeerConnection;
         answerApplied: boolean;
+        streamDocReady: boolean;
+        queuedLocalIce: RTCIceCandidateInit[];
         pendingIce: RTCIceCandidateInit[];
         addedIceIds: Set<string>;
         unsubIce?: () => void;
@@ -364,6 +386,8 @@ export function LiveRoomModal({
 
   const viewerPeerIdRef = useRef<string | null>(isHost ? 'host' : null);
   const activeLiveIdRef = useRef<string | null>(liveSession?.id || null);
+  const currentMemberRef = useRef(currentMember);
+  const phaseRef = useRef(phase);
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const commentsHydratedRef = useRef(false);
   const stageAcquireLockRef = useRef(false);
@@ -375,6 +399,14 @@ export function LiveRoomModal({
   useEffect(() => {
     activeLiveIdRef.current = activeLiveId;
   }, [activeLiveId]);
+
+  useEffect(() => {
+    currentMemberRef.current = currentMember;
+  }, [currentMember]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
 
   useEffect(() => {
     facecamCornerRef.current = facecamCorner;
@@ -389,8 +421,12 @@ export function LiveRoomModal({
   }, [sourceMode]);
 
   const activePeers = useMemo(() => {
+    const sorted = [...peers].sort(
+      (a, b) =>
+        (a.joinedAt?.toMillis?.() ?? 0) - (b.joinedAt?.toMillis?.() ?? 0),
+    );
     const map = new Map<string, LivePeer>();
-    for (const p of peers) {
+    for (const p of sorted) {
       if (p.status !== 'left') {
         map.set(p.viewerId, p);
       }
@@ -1104,32 +1140,56 @@ export function LiveRoomModal({
     commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [comments.length]);
 
+  // Slow connection timer for viewers waiting on stream
+  useEffect(() => {
+    if (isHost || phase !== 'connecting') {
+      setConnectingSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setConnectingSlow(true);
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [isHost, joinAttempt, phase]);
+
   // Viewer joins /lives/{liveId}/peers on mount to get myPeerId
   useEffect(() => {
-    if (isHost || !liveSession || liveSession.status === 'ended') return;
+    const liveId = liveSession?.id;
+    const liveStatus = liveSession?.status;
+    if (isHost || !liveId || liveStatus === 'ended') return;
     let cancelled = false;
+    setErrorMsg('');
+    setConnectingSlow(false);
 
     (async () => {
       try {
+        const viewer = currentMemberRef.current;
         const peerId = await joinLiveAsViewer({
-          liveId: liveSession.id,
-          viewer: currentMember,
+          liveId,
+          viewer,
         });
         if (cancelled) {
-          void leaveLivePeer(liveSession.id, peerId);
+          void leaveLivePeer(liveId, peerId);
           return;
         }
         viewerPeerIdRef.current = peerId;
         setMyPeerIdState(peerId);
         void sendLiveComment({
-          liveId: liveSession.id,
-          author: currentMember,
+          liveId,
+          author: viewer,
           text: 'se unió al directo',
           kind: 'system',
         });
-      } catch {
+      } catch (err) {
         if (!cancelled) {
-          setErrorMsg('No se pudo entrar al directo.');
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+            setErrorMsg(
+              'Faltan permisos en Firestore. El creador debe publicar el firestore.rules nuevo en Firebase Console.',
+            );
+          } else {
+            setErrorMsg('No se pudo entrar al directo. Pulsa Reintentar.');
+          }
         }
       }
     })();
@@ -1137,11 +1197,11 @@ export function LiveRoomModal({
     return () => {
       cancelled = true;
     };
-  }, [currentMember, isHost, liveSession]);
+  }, [currentMember.uid, isHost, joinAttempt, liveSession?.id, liveSession?.status]);
 
   // Subscribe to peers collection
   useEffect(() => {
-    if (!activeLiveId || phase === 'ended') return;
+    if (!activeLiveId) return;
     const unsubPeers = onSnapshot(
       query(
         collection(db, 'lives', activeLiveId, 'peers'),
@@ -1151,9 +1211,17 @@ export function LiveRoomModal({
       (snap) => {
         setPeers(snap.docs.map((d) => d.data() as LivePeer));
       },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+          setErrorMsg(
+            'Faltan permisos en Firestore (firestore.rules). Actualiza las reglas en Firebase Console.',
+          );
+        }
+      },
     );
     return () => unsubPeers();
-  }, [activeLiveId, phase]);
+  }, [activeLiveId]);
 
   // Host periodic heartbeat + viewer count + media state sync
   useEffect(() => {
@@ -1234,6 +1302,8 @@ export function LiveRoomModal({
         const entry = {
           pc,
           answerApplied: false,
+          streamDocReady: false,
+          queuedLocalIce: [] as RTCIceCandidateInit[],
           pendingIce: [] as RTCIceCandidateInit[],
           addedIceIds: new Set<string>(),
           unsubIce: undefined as (() => void) | undefined,
@@ -1241,15 +1311,19 @@ export function LiveRoomModal({
         senderPcsRef.current.set(streamId, entry);
 
         pc.onicecandidate = (event) => {
-          if (event.candidate) {
-            void addLiveStreamIceCandidate({
-              liveId: activeLiveId,
-              streamId,
-              role: 'sender',
-              senderId: currentMember.uid,
-              candidateJson: JSON.stringify(event.candidate.toJSON()),
-            });
+          if (!event.candidate) return;
+          const candInit = event.candidate.toJSON();
+          if (!entry.streamDocReady) {
+            entry.queuedLocalIce.push(candInit);
+            return;
           }
+          void addLiveStreamIceCandidate({
+            liveId: activeLiveId,
+            streamId,
+            role: 'sender',
+            senderId: currentMember.uid,
+            candidateJson: JSON.stringify(candInit),
+          });
         };
 
         pc.onconnectionstatechange = () => {
@@ -1260,27 +1334,6 @@ export function LiveRoomModal({
           }
         };
 
-        entry.unsubIce = onSnapshot(
-          collection(db, 'lives', activeLiveId, 'streams', streamId, 'receiverCandidates'),
-          async (iceSnap) => {
-            for (const d of iceSnap.docs) {
-              if (entry.addedIceIds.has(d.id)) continue;
-              entry.addedIceIds.add(d.id);
-              const raw = d.data() as { candidate: string };
-              try {
-                const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
-                if (pc.remoteDescription) {
-                  await pc.addIceCandidate(new RTCIceCandidate(parsed));
-                } else {
-                  entry.pendingIce.push(parsed);
-                }
-              } catch {
-                // Ignore malformed ICE
-              }
-            }
-          },
-        );
-
         void (async () => {
           try {
             const offer = await pc.createOffer();
@@ -1288,14 +1341,60 @@ export function LiveRoomModal({
             await upsertLiveStreamOffer({
               liveId: activeLiveId,
               streamId,
-              sender: currentMember,
+              sender: currentMemberRef.current,
               senderPeerId: myPeerIdState,
               receiverId: target.uid,
               receiverPeerId: target.peerId,
               offerSdp: JSON.stringify(offer),
             });
-          } catch {
-            // Ignore transient offer failure
+
+            if (pc.signalingState === 'closed' || !senderPcsRef.current.has(streamId)) {
+              return;
+            }
+
+            // Stream document now exists in Firestore: flush queued ICE and attach receiverCandidates listener
+            entry.streamDocReady = true;
+            const buffered = entry.queuedLocalIce.splice(0, entry.queuedLocalIce.length);
+            for (const cand of buffered) {
+              void addLiveStreamIceCandidate({
+                liveId: activeLiveId,
+                streamId,
+                role: 'sender',
+                senderId: currentMember.uid,
+                candidateJson: JSON.stringify(cand),
+              });
+            }
+
+            entry.unsubIce = onSnapshot(
+              collection(db, 'lives', activeLiveId, 'streams', streamId, 'receiverCandidates'),
+              async (iceSnap) => {
+                for (const d of iceSnap.docs) {
+                  if (entry.addedIceIds.has(d.id)) continue;
+                  entry.addedIceIds.add(d.id);
+                  const raw = d.data() as { candidate: string };
+                  try {
+                    const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
+                    if (pc.remoteDescription) {
+                      await pc.addIceCandidate(new RTCIceCandidate(parsed));
+                    } else {
+                      entry.pendingIce.push(parsed);
+                    }
+                  } catch {
+                    // Ignore malformed ICE
+                  }
+                }
+              },
+              () => {
+                // Ignore transient ICE listener error after stream cleanup
+              },
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+              setErrorMsg(
+                'Publica el nuevo firestore.rules en Firebase Console para que puedan entrar al directo.',
+              );
+            }
           }
         })();
       }
@@ -1314,17 +1413,16 @@ export function LiveRoomModal({
     activeLiveId,
     activePeers,
     amIBroadcasting,
-    currentMember,
+    currentMember.uid,
     isHost,
     liveData?.hostId,
     myPeerIdState,
-    phase,
   ]);
 
   // UNIFIED SIGNALING LISTENER (`/lives/{liveId}/streams`):
   // Handles BOTH answers to our outgoing offers AND incoming offers from Host & Co-hosts!
   useEffect(() => {
-    if (!activeLiveId || !myPeerIdState || phase === 'ended') return;
+    if (!activeLiveId || !myPeerIdState) return;
 
     const unsubStreams = onSnapshot(
       query(
@@ -1333,6 +1431,7 @@ export function LiveRoomModal({
         limit(80),
       ),
       (snap) => {
+        if (phaseRef.current === 'ended') return;
         const activeIncomingIds = new Set<string>();
 
         for (const d of snap.docs) {
@@ -1441,6 +1540,9 @@ export function LiveRoomModal({
                     }
                   }
                 },
+                () => {
+                  // Ignore transient ICE listener error after cleanup
+                },
               );
             }
 
@@ -1468,7 +1570,8 @@ export function LiveRoomModal({
                     setPhase((p) => (p === 'connecting' ? 'live' : p));
                   }
                 } catch {
-                  // Ignore SDP error
+                  // Allow retry if signaling snapshot updates
+                  targetEntry.offerApplied = false;
                 }
               })();
             }
@@ -1490,10 +1593,20 @@ export function LiveRoomModal({
           }
         });
       },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+          setErrorMsg(
+            'Faltan permisos en Firestore (firestore.rules). El creador debe publicar las reglas nuevas en Firebase Console.',
+          );
+        } else {
+          setErrorMsg('Error conectando con el directo. Pulsa Reintentar.');
+        }
+      },
     );
 
     return () => unsubStreams();
-  }, [activeLiveId, currentMember.uid, isHost, myPeerIdState, phase]);
+  }, [activeLiveId, currentMember.uid, isHost, myPeerIdState]);
 
   // Global unmount cleanup
   useEffect(() => {
@@ -1979,19 +2092,47 @@ export function LiveRoomModal({
 
         {/* Connecting overlay for initial viewer join */}
         {!isHost && phase === 'connecting' && remoteStreams.size === 0 && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 gap-4 p-6 text-center z-10">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 gap-4 p-6 text-center z-20">
             <div className="relative">
               <span className="absolute -inset-3 rounded-full border-2 border-[#FF3040] animate-ping" />
               <Avatar src={hostPhotoURL} username={hostUsername} size="xl" />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5 max-w-sm">
               <p className="text-sm font-semibold text-white">
-                Conectando al directo de @{hostUsername}...
+                {errorMsg
+                  ? 'No se pudo conectar al directo'
+                  : `Conectando al directo de @${hostUsername}...`}
               </p>
               <p className="text-xs text-[#A8A8A8]">
-                Estableciendo vídeo y audio en tiempo real
+                {errorMsg
+                  ? errorMsg
+                  : connectingSlow
+                  ? 'Está tardando más de lo normal. Asegúrate de que el directo siga activo o pulsa Reintentar.'
+                  : 'Estableciendo vídeo y audio en tiempo real'}
               </p>
             </div>
+            {(errorMsg || connectingSlow) && (
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    cleanupAllRtc();
+                    setMyPeerIdState(null);
+                    setJoinAttempt((a) => a + 1);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0095F6] hover:bg-[#1877F2] text-xs font-semibold text-white cursor-pointer"
+                >
+                  Reintentar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleEndOrClose()}
+                  className="px-4 py-2 rounded-xl bg-[#262626] hover:bg-[#363636] text-xs font-semibold text-white cursor-pointer"
+                >
+                  Salir
+                </button>
+              </div>
+            )}
           </div>
         )}
 

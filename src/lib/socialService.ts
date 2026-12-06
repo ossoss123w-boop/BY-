@@ -1649,32 +1649,41 @@ export async function upsertLiveStreamOffer(params: {
 }): Promise<void> {
   const ref = doc(db, 'lives', params.liveId, 'streams', params.streamId);
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      await updateDoc(ref, {
-        offerSdp: params.offerSdp.slice(0, 30000),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        id: params.streamId,
-        liveId: params.liveId,
-        senderId: params.sender.uid,
-        senderPeerId: params.senderPeerId.slice(0, 128),
-        senderUsername: params.sender.username.slice(0, SCHEMA_LIMITS.usernameMax),
-        senderPhotoURL: (params.sender.photoURL || '').slice(0, 500),
-        receiverId: params.receiverId,
-        receiverPeerId: params.receiverPeerId.slice(0, 128),
-        participants: [params.sender.uid, params.receiverId],
-        offerSdp: params.offerSdp.slice(0, 30000),
-        answerSdp: '',
-        visibility: 'circle',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    await setDoc(ref, {
+      id: params.streamId,
+      liveId: params.liveId,
+      senderId: params.sender.uid,
+      senderPeerId: params.senderPeerId.slice(0, 128),
+      senderUsername: params.sender.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      senderPhotoURL: (params.sender.photoURL || '').slice(0, 500),
+      receiverId: params.receiverId,
+      receiverPeerId: params.receiverPeerId.slice(0, 128),
+      participants: [params.sender.uid, params.receiverId],
+      offerSdp: params.offerSdp.slice(0, 30000),
+      answerSdp: '',
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      try {
+        await updateDoc(ref, {
+          offerSdp: params.offerSdp.slice(0, 30000),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (updateErr) {
+        const updateMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (
+          updateMsg.includes('permission-denied') ||
+          updateMsg.includes('Missing or insufficient permissions')
+        ) {
+          throw updateErr;
+        }
+      }
     }
-  } catch {
-    // Ignore if live ended or receiver disconnected
   }
 }
 
