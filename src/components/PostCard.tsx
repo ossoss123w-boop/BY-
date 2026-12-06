@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
@@ -72,11 +72,17 @@ export function PostCard({
   const [editCaption, setEditCaption] = useState(post.caption);
   const [editLocation, setEditLocation] = useState(post.location);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [likeError, setLikeError] = useState('');
+  const likeInFlightRef = useRef(false);
 
   useEffect(() => {
     const unsubLike = onSnapshot(
       doc(db, 'posts', post.id, 'likes', currentMember.uid),
-      (snap) => setLiked(snap.exists()),
+      (snap) => {
+        if (!likeInFlightRef.current) {
+          setLiked(snap.exists());
+        }
+      },
       () => {},
     );
     const unsubRepost = onSnapshot(
@@ -91,13 +97,25 @@ export function PostCard({
   }, [currentMember.uid, post.id]);
 
   const handleLike = async () => {
+    if (likeInFlightRef.current) return;
+    likeInFlightRef.current = true;
+    setLikeError('');
     const prev = liked;
     setLiked(!prev);
     try {
       const next = await toggleLike(post, currentMember, prev);
       setLiked(next);
-    } catch {
+    } catch (err) {
       setLiked(prev);
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+        setLikeError('Falta publicar firestore.rules en Firebase Console para guardar likes.');
+      } else {
+        setLikeError('No se pudo guardar el me gusta.');
+      }
+      window.setTimeout(() => setLikeError(''), 4000);
+    } finally {
+      likeInFlightRef.current = false;
     }
   };
 
@@ -393,6 +411,10 @@ export function PostCard({
           <Bookmark className={`w-6 h-6 ${isSaved ? 'fill-white text-white' : ''}`} />
         </button>
       </div>
+
+      {likeError && (
+        <p className="text-[11px] text-[#ED4956] px-0.5 mb-1">{likeError}</p>
+      )}
 
       {post.likesCount > 0 && (
         <button

@@ -31,6 +31,8 @@ import {
   type ChatThread,
   type Invite,
   type LiveComment,
+  type LiveMediaMode,
+  type LiveStageStatus,
   type MediaItem,
   type MediaType,
   type Member,
@@ -1412,6 +1414,9 @@ export async function addCallIceCandidate(params: {
 export async function createLiveSession(params: {
   host: Member;
   title: string;
+  hostMediaMode?: LiveMediaMode;
+  hostMicMuted?: boolean;
+  hostCameraOff?: boolean;
 }): Promise<string> {
   const liveId = generateId('live');
   const cleanTitle = params.title.trim().slice(0, SCHEMA_LIMITS.liveTitleMax);
@@ -1425,6 +1430,9 @@ export async function createLiveSession(params: {
       status: 'live',
       visibility: 'circle',
       viewerCount: 0,
+      hostMediaMode: params.hostMediaMode || 'camera',
+      hostMicMuted: Boolean(params.hostMicMuted),
+      hostCameraOff: Boolean(params.hostCameraOff),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1444,12 +1452,27 @@ export async function createLiveSession(params: {
 export async function updateLiveSessionHeartbeat(
   liveId: string,
   viewerCount: number,
+  hostMedia?: {
+    hostMediaMode?: LiveMediaMode;
+    hostMicMuted?: boolean;
+    hostCameraOff?: boolean;
+  },
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'lives', liveId), {
+    const payload: Record<string, unknown> = {
       viewerCount: Math.max(0, Math.round(viewerCount)),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (hostMedia?.hostMediaMode !== undefined) {
+      payload.hostMediaMode = hostMedia.hostMediaMode;
+    }
+    if (hostMedia?.hostMicMuted !== undefined) {
+      payload.hostMicMuted = hostMedia.hostMicMuted;
+    }
+    if (hostMedia?.hostCameraOff !== undefined) {
+      payload.hostCameraOff = hostMedia.hostCameraOff;
+    }
+    await updateDoc(doc(db, 'lives', liveId), payload);
   } catch {
     // Ignore non-critical heartbeat error
   }
@@ -1479,6 +1502,10 @@ export async function joinLiveAsViewer(params: {
       viewerUsername: params.viewer.username.slice(0, SCHEMA_LIMITS.usernameMax),
       viewerPhotoURL: (params.viewer.photoURL || '').slice(0, 500),
       status: 'joining',
+      stageStatus: 'viewer',
+      mediaMode: 'camera',
+      micMuted: false,
+      cameraOff: false,
       offerSdp: '',
       answerSdp: '',
       visibility: 'circle',
@@ -1522,6 +1549,64 @@ export async function setLivePeerAnswer(params: {
   }
 }
 
+export async function updateLivePeerStage(params: {
+  liveId: string;
+  peerId: string;
+  stageStatus: LiveStageStatus;
+  mediaMode?: LiveMediaMode;
+  micMuted?: boolean;
+  cameraOff?: boolean;
+}): Promise<void> {
+  try {
+    const payload: Record<string, unknown> = {
+      stageStatus: params.stageStatus,
+      status: 'watching',
+      updatedAt: serverTimestamp(),
+    };
+    if (params.mediaMode !== undefined) payload.mediaMode = params.mediaMode;
+    if (params.micMuted !== undefined) payload.micMuted = params.micMuted;
+    if (params.cameraOff !== undefined) payload.cameraOff = params.cameraOff;
+    await updateDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId), payload);
+  } catch {
+    // Ignore if peer left or live ended
+  }
+}
+
+export async function hostUpdateLivePeerStage(params: {
+  liveId: string;
+  peerId: string;
+  stageStatus: LiveStageStatus;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId), {
+      stageStatus: params.stageStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if peer left or live ended
+  }
+}
+
+export async function updateLivePeerMediaState(params: {
+  liveId: string;
+  peerId: string;
+  mediaMode?: LiveMediaMode;
+  micMuted?: boolean;
+  cameraOff?: boolean;
+}): Promise<void> {
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (params.mediaMode !== undefined) payload.mediaMode = params.mediaMode;
+    if (params.micMuted !== undefined) payload.micMuted = params.micMuted;
+    if (params.cameraOff !== undefined) payload.cameraOff = params.cameraOff;
+    await updateDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId), payload);
+  } catch {
+    // Ignore transient media state sync failure
+  }
+}
+
 export async function leaveLivePeer(liveId: string, peerId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'lives', liveId, 'peers', peerId));
@@ -1546,6 +1631,92 @@ export async function addLiveIceCandidate(params: {
     });
   } catch {
     // Ignore transient ICE candidate error after peer close
+  }
+}
+
+export function buildLiveStreamId(senderUid: string, receiverPeerId: string): string {
+  return `${senderUid}__${receiverPeerId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+export async function upsertLiveStreamOffer(params: {
+  liveId: string;
+  streamId: string;
+  sender: Member;
+  senderPeerId: string;
+  receiverId: string;
+  receiverPeerId: string;
+  offerSdp: string;
+}): Promise<void> {
+  const ref = doc(db, 'lives', params.liveId, 'streams', params.streamId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        offerSdp: params.offerSdp.slice(0, 30000),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: params.streamId,
+        liveId: params.liveId,
+        senderId: params.sender.uid,
+        senderPeerId: params.senderPeerId.slice(0, 128),
+        senderUsername: params.sender.username.slice(0, SCHEMA_LIMITS.usernameMax),
+        senderPhotoURL: (params.sender.photoURL || '').slice(0, 500),
+        receiverId: params.receiverId,
+        receiverPeerId: params.receiverPeerId.slice(0, 128),
+        participants: [params.sender.uid, params.receiverId],
+        offerSdp: params.offerSdp.slice(0, 30000),
+        answerSdp: '',
+        visibility: 'circle',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Ignore if live ended or receiver disconnected
+  }
+}
+
+export async function setLiveStreamAnswer(params: {
+  liveId: string;
+  streamId: string;
+  answerSdp: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', params.liveId, 'streams', params.streamId), {
+      answerSdp: params.answerSdp.slice(0, 30000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if stream was closed
+  }
+}
+
+export async function deleteLiveStream(liveId: string, streamId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'lives', liveId, 'streams', streamId));
+  } catch {
+    // Ignore if already deleted
+  }
+}
+
+export async function addLiveStreamIceCandidate(params: {
+  liveId: string;
+  streamId: string;
+  role: 'sender' | 'receiver';
+  senderId: string;
+  candidateJson: string;
+}): Promise<void> {
+  const subcol = params.role === 'sender' ? 'senderCandidates' : 'receiverCandidates';
+  const candId = generateId('sice');
+  try {
+    await setDoc(doc(db, 'lives', params.liveId, 'streams', params.streamId, subcol, candId), {
+      senderId: params.senderId,
+      candidate: params.candidateJson.slice(0, 4000),
+    });
+  } catch {
+    // Ignore transient ICE candidate error after close
   }
 }
 

@@ -206,6 +206,9 @@ export interface IceCandidateDoc {
   candidate: string;
 }
 
+export type LiveStageStatus = 'viewer' | 'requested' | 'invited' | 'on_stage';
+export type LiveMediaMode = 'camera' | 'screen' | 'audio';
+
 export interface LiveSession {
   id: string;
   hostId: string;
@@ -215,6 +218,9 @@ export interface LiveSession {
   status: 'live' | 'ended';
   visibility: 'circle';
   viewerCount: number;
+  hostMediaMode?: LiveMediaMode;
+  hostMicMuted?: boolean;
+  hostCameraOff?: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -225,10 +231,31 @@ export interface LivePeer {
   viewerUsername: string;
   viewerPhotoURL: string;
   status: 'joining' | 'watching' | 'left';
+  stageStatus?: LiveStageStatus;
+  mediaMode?: LiveMediaMode;
+  micMuted?: boolean;
+  cameraOff?: boolean;
   offerSdp: string;
   answerSdp: string;
   visibility: 'circle';
   joinedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface LiveStreamLink {
+  id: string;
+  liveId: string;
+  senderId: string;
+  senderPeerId: string;
+  senderUsername: string;
+  senderPhotoURL: string;
+  receiverId: string;
+  receiverPeerId: string;
+  participants: string[];
+  offerSdp: string;
+  answerSdp: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
   updatedAt: Timestamp;
 }
 

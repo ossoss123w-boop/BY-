@@ -663,6 +663,9 @@
         "status": { "type": "string", "enum": ["live", "ended"] },
         "visibility": { "type": "string", "enum": ["circle"] },
         "viewerCount": { "type": "number" },
+        "hostMediaMode": { "type": "string", "enum": ["camera", "screen", "audio"] },
+        "hostMicMuted": { "type": "boolean" },
+        "hostCameraOff": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -681,7 +684,7 @@
     },
     "LivePeer": {
       "title": "LivePeer",
-      "description": "Viewer WebRTC signaling and presence document for a live broadcast",
+      "description": "Viewer or co-host stage state and presence document for a live broadcast",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -689,6 +692,10 @@
         "viewerUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
         "viewerPhotoURL": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["joining", "watching", "left"] },
+        "stageStatus": { "type": "string", "enum": ["viewer", "requested", "invited", "on_stage"] },
+        "mediaMode": { "type": "string", "enum": ["camera", "screen", "audio"] },
+        "micMuted": { "type": "boolean" },
+        "cameraOff": { "type": "boolean" },
         "offerSdp": { "type": "string", "maxLength": 30000 },
         "answerSdp": { "type": "string", "maxLength": 30000 },
         "visibility": { "type": "string", "enum": ["circle"] },
@@ -705,6 +712,43 @@
         "answerSdp",
         "visibility",
         "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "LiveStreamLink": {
+      "title": "LiveStreamLink",
+      "description": "Unidirectional WebRTC signaling link from a broadcaster (host or co-host) to a participant",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "liveId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderPeerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
+        "receiverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiverPeerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "offerSdp": { "type": "string", "maxLength": 30000 },
+        "answerSdp": { "type": "string", "maxLength": 30000 },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "liveId",
+        "senderId",
+        "senderPeerId",
+        "senderUsername",
+        "senderPhotoURL",
+        "receiverId",
+        "receiverPeerId",
+        "participants",
+        "offerSdp",
+        "answerSdp",
+        "visibility",
+        "createdAt",
         "updatedAt"
       ]
     },
@@ -827,7 +871,7 @@
     },
     "/lives/{liveId}/peers/{peerId}": {
       "schema": { "$ref": "#/entities/LivePeer" },
-      "description": "Viewer WebRTC signaling sessions for a live broadcast"
+      "description": "Participant presence and stage status for a live broadcast"
     },
     "/lives/{liveId}/peers/{peerId}/hostCandidates/{candId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
@@ -836,6 +880,18 @@
     "/lives/{liveId}/peers/{peerId}/viewerCandidates/{candId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
       "description": "Viewer ICE candidates for a live peer"
+    },
+    "/lives/{liveId}/streams/{streamId}": {
+      "schema": { "$ref": "#/entities/LiveStreamLink" },
+      "description": "Multi-broadcaster WebRTC links between host, co-hosts, and viewers"
+    },
+    "/lives/{liveId}/streams/{streamId}/senderCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Sender ICE candidates for a live stream link"
+    },
+    "/lives/{liveId}/streams/{streamId}/receiverCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Receiver ICE candidates for a live stream link"
     },
     "/lives/{liveId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/LiveComment" },

@@ -382,7 +382,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'hostId', 'hostUsername', 'hostPhotoURL', 'title',
-          'status', 'visibility', 'viewerCount', 'createdAt', 'updatedAt'
+          'status', 'visibility', 'viewerCount',
+          'hostMediaMode', 'hostMicMuted', 'hostCameraOff',
+          'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.hostId is string && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -392,6 +394,9 @@ service cloud.firestore {
         data.status in ['live', 'ended'] &&
         data.visibility == 'circle' &&
         data.viewerCount is int && data.viewerCount >= 0 &&
+        (!('hostMediaMode' in data) || data.hostMediaMode in ['camera', 'screen', 'audio']) &&
+        (!('hostMicMuted' in data) || data.hostMicMuted is bool) &&
+        (!('hostCameraOff' in data) || data.hostCameraOff is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -403,6 +408,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'viewerId', 'viewerUsername', 'viewerPhotoURL', 'status',
+          'stageStatus', 'mediaMode', 'micMuted', 'cameraOff',
           'offerSdp', 'answerSdp', 'visibility', 'joinedAt', 'updatedAt'
         ]) &&
         data.id == expectedPeerId &&
@@ -410,10 +416,43 @@ service cloud.firestore {
         data.viewerUsername is string && data.viewerUsername.size() >= 2 && data.viewerUsername.size() <= 30 &&
         data.viewerPhotoURL is string && data.viewerPhotoURL.size() <= 500 &&
         data.status in ['joining', 'watching', 'left'] &&
+        (!('stageStatus' in data) || data.stageStatus in ['viewer', 'requested', 'invited', 'on_stage']) &&
+        (!('mediaMode' in data) || data.mediaMode in ['camera', 'screen', 'audio']) &&
+        (!('micMuted' in data) || data.micMuted is bool) &&
+        (!('cameraOff' in data) || data.cameraOff is bool) &&
         data.offerSdp is string && data.offerSdp.size() <= 30000 &&
         data.answerSdp is string && data.answerSdp.size() <= 30000 &&
         data.visibility == 'circle' &&
         data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveStream(data, expectedStreamId) {
+      return data.keys().hasAll([
+          'id', 'liveId', 'senderId', 'senderPeerId', 'senderUsername', 'senderPhotoURL',
+          'receiverId', 'receiverPeerId', 'participants',
+          'offerSdp', 'answerSdp', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'liveId', 'senderId', 'senderPeerId', 'senderUsername', 'senderPhotoURL',
+          'receiverId', 'receiverPeerId', 'participants',
+          'offerSdp', 'answerSdp', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == expectedStreamId &&
+        data.liveId is string && data.liveId.size() <= 128 && data.liveId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderId is string && data.senderId.size() <= 128 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderPeerId is string && data.senderPeerId.size() >= 1 && data.senderPeerId.size() <= 128 && data.senderPeerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderUsername is string && data.senderUsername.size() >= 2 && data.senderUsername.size() <= 30 &&
+        data.senderPhotoURL is string && data.senderPhotoURL.size() <= 500 &&
+        data.receiverId is string && data.receiverId.size() <= 128 && data.receiverId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.receiverPeerId is string && data.receiverPeerId.size() >= 1 && data.receiverPeerId.size() <= 128 && data.receiverPeerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderId != data.receiverId &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.participants[0] is string && data.participants[1] is string &&
+        data.offerSdp is string && data.offerSdp.size() <= 30000 &&
+        data.answerSdp is string && data.answerSdp.size() <= 30000 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -453,7 +492,7 @@ service cloud.firestore {
 
     // 2. Members (Firebase Auth accounts created by Oussama)
     match /members/{memberId} {
-      allow get: if isValidId(memberId) && (isOwner(memberId) || (isMember() && existing().visibility == 'circle'));
+      allow get: if isValidId(memberId) && (isOwner(memberId) || (isMember() && (resource == null || existing().visibility == 'circle')));
       allow list: if isMember() && existing().visibility == 'circle';
       allow create: if isValidId(memberId) && isSignedIn() && isOwner(memberId) &&
         isValidMember(incoming()) &&
@@ -519,7 +558,7 @@ service cloud.firestore {
 
     // 3. Follows
     match /follows/{followId} {
-      allow get: if isValidId(followId) && isMember() && existing().visibility == 'circle';
+      allow get: if isValidId(followId) && isMember() && (resource == null || existing().visibility == 'circle');
       allow list: if isMember() && existing().visibility == 'circle';
       allow create: if isValidId(followId) && isMember() &&
         isValidFollow(incoming()) &&
@@ -579,7 +618,8 @@ service cloud.firestore {
 
       match /likes/{userId} {
         allow get: if isValidId(postId) && isValidId(userId) && isMember() &&
-          exists(/databases/$(database)/documents/posts/$(postId)) && existing().visibility == 'circle';
+          exists(/databases/$(database)/documents/posts/$(postId)) &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.visibility == 'circle';
         allow list: if isMember() && exists(/databases/$(database)/documents/posts/$(postId)) &&
           existing().visibility == 'circle';
         allow create: if isValidId(postId) && isValidId(userId) && isMember() &&
@@ -598,7 +638,8 @@ service cloud.firestore {
 
       match /reposts/{userId} {
         allow get: if isValidId(postId) && isValidId(userId) && isMember() &&
-          exists(/databases/$(database)/documents/posts/$(postId)) && existing().visibility == 'circle';
+          exists(/databases/$(database)/documents/posts/$(postId)) &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.visibility == 'circle';
         allow list: if isMember() && exists(/databases/$(database)/documents/posts/$(postId)) &&
           existing().visibility == 'circle';
         allow create: if isValidId(postId) && isValidId(userId) && isMember() &&
@@ -675,7 +716,8 @@ service cloud.firestore {
 
       match /views/{userId} {
         allow get: if isValidId(storyId) && isValidId(userId) && isMember() &&
-          exists(/databases/$(database)/documents/stories/$(storyId)) && existing().visibility == 'circle';
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.visibility == 'circle';
         allow list: if isMember() && exists(/databases/$(database)/documents/stories/$(storyId)) &&
           existing().visibility == 'circle';
         allow create: if isValidId(storyId) && isValidId(userId) && isMember() &&
@@ -693,7 +735,8 @@ service cloud.firestore {
 
       match /likes/{userId} {
         allow get: if isValidId(storyId) && isValidId(userId) && isMember() &&
-          exists(/databases/$(database)/documents/stories/$(storyId)) && existing().visibility == 'circle';
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.visibility == 'circle';
         allow list: if isMember() && exists(/databases/$(database)/documents/stories/$(storyId)) &&
           existing().visibility == 'circle';
         allow create: if isValidId(storyId) && isValidId(userId) && isMember() &&
@@ -762,7 +805,7 @@ service cloud.firestore {
 
     // 8. Private Direct & Group Chats (Messages, Voice Notes, Polls, Reactions & Media)
     match /chats/{chatId} {
-      allow get: if isValidId(chatId) && isMember() && request.auth.uid in existing().participants;
+      allow get: if isValidId(chatId) && isMember() && (resource == null || request.auth.uid in existing().participants);
       allow list: if isMember() && request.auth.uid in existing().participants;
       allow create: if isValidId(chatId) && isMember() &&
         isValidChat(incoming()) &&
@@ -895,14 +938,18 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (isOwner(existing().hostId) || isAdmin()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'viewerCount', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'title', 'viewerCount',
+          'hostMediaMode', 'hostMicMuted', 'hostCameraOff',
+          'updatedAt'
+        ]);
       allow delete: if isValidId(liveId) && isMember() &&
         (isOwner(existing().hostId) || isAdmin());
 
       match /peers/{peerId} {
         allow get: if isValidId(liveId) && isValidId(peerId) && isMember() &&
           exists(/databases/$(database)/documents/lives/$(liveId)) &&
-          existing().visibility == 'circle';
+          get(/databases/$(database)/documents/lives/$(liveId)).data.visibility == 'circle';
         allow list: if isValidId(liveId) && isMember() &&
           exists(/databases/$(database)/documents/lives/$(liveId)) &&
           existing().visibility == 'circle';
@@ -911,6 +958,7 @@ service cloud.firestore {
           isValidLivePeer(incoming(), peerId) &&
           incoming().viewerId == request.auth.uid &&
           incoming().status == 'joining' &&
+          (!('stageStatus' in incoming()) || incoming().stageStatus == 'viewer') &&
           incoming().joinedAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(liveId) && isValidId(peerId) && isMember() &&
@@ -922,9 +970,15 @@ service cloud.firestore {
           incoming().joinedAt == existing().joinedAt &&
           incoming().updatedAt == request.time && (
             (get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'stageStatus', 'updatedAt'])) ||
             (isOwner(existing().viewerId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'answerSdp', 'status', 'stageStatus', 'mediaMode', 'micMuted', 'cameraOff', 'updatedAt'
+              ]) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['stageStatus']) ||
+                incoming().stageStatus in ['viewer', 'requested'] ||
+                (incoming().stageStatus == 'on_stage' &&
+                  ('stageStatus' in existing()) && existing().stageStatus in ['invited', 'on_stage'])))
           );
         allow delete: if isValidId(liveId) && isValidId(peerId) && isMember() && (
           isOwner(existing().viewerId) ||
@@ -981,10 +1035,86 @@ service cloud.firestore {
         }
       }
 
+      match /streams/{streamId} {
+        allow get: if isValidId(liveId) && isValidId(streamId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          (resource == null || request.auth.uid in existing().participants);
+        allow list: if isValidId(liveId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          request.auth.uid in existing().participants;
+        allow create: if isValidId(liveId) && isValidId(streamId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          isValidLiveStream(incoming(), streamId) &&
+          incoming().liveId == liveId &&
+          incoming().senderId == request.auth.uid &&
+          request.auth.uid in incoming().participants &&
+          incoming().receiverId in incoming().participants &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(liveId) && isValidId(streamId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          isValidLiveStream(incoming(), streamId) &&
+          incoming().id == existing().id &&
+          incoming().liveId == existing().liveId &&
+          incoming().senderId == existing().senderId &&
+          incoming().senderPeerId == existing().senderPeerId &&
+          incoming().receiverId == existing().receiverId &&
+          incoming().receiverPeerId == existing().receiverPeerId &&
+          incoming().participants == existing().participants &&
+          incoming().visibility == existing().visibility &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isOwner(existing().senderId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'updatedAt'])) ||
+            (isOwner(existing().receiverId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'updatedAt']))
+          );
+        allow delete: if isValidId(liveId) && isValidId(streamId) && isMember() && (
+          isOwner(existing().senderId) ||
+          isOwner(existing().receiverId) ||
+          get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
+
+        match /senderCandidates/{candId} {
+          allow get: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.participants;
+          allow list: if isValidId(liveId) && isValidId(streamId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.participants;
+          allow create: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.senderId == request.auth.uid &&
+            isValidIceCandidate(incoming()) &&
+            incoming().senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            (isOwner(existing().senderId) || isAdmin());
+        }
+
+        match /receiverCandidates/{candId} {
+          allow get: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.participants;
+          allow list: if isValidId(liveId) && isValidId(streamId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.participants;
+          allow create: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)) &&
+            get(/databases/$(database)/documents/lives/$(liveId)/streams/$(streamId)).data.receiverId == request.auth.uid &&
+            isValidIceCandidate(incoming()) &&
+            incoming().senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(liveId) && isValidId(streamId) && isValidId(candId) && isMember() &&
+            (isOwner(existing().senderId) || isAdmin());
+        }
+      }
+
       match /comments/{commentId} {
         allow get: if isValidId(liveId) && isValidId(commentId) && isMember() &&
           exists(/databases/$(database)/documents/lives/$(liveId)) &&
-          existing().visibility == 'circle';
+          get(/databases/$(database)/documents/lives/$(liveId)).data.visibility == 'circle';
         allow list: if isValidId(liveId) && isMember() &&
           exists(/databases/$(database)/documents/lives/$(liveId)) &&
           existing().visibility == 'circle';

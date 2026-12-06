@@ -60,6 +60,8 @@ function ReelItem({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTapAtRef = useRef(0);
+  const lastDoubleTapFiredAtRef = useRef(0);
+  const likeInFlightRef = useRef(false);
   const [muted, setMuted] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [liked, setLiked] = useState(false);
@@ -69,7 +71,11 @@ function ReelItem({
   useEffect(() => {
     const unsubLike = onSnapshot(
       doc(db, 'posts', reel.id, 'likes', currentMember.uid),
-      (snap) => setLiked(snap.exists()),
+      (snap) => {
+        if (!likeInFlightRef.current) {
+          setLiked(snap.exists());
+        }
+      },
       () => {},
     );
     const unsubRepost = onSnapshot(
@@ -124,14 +130,30 @@ function ReelItem({
     }
   };
 
+  const handleLikeToggle = async (forceLike = false) => {
+    if (likeInFlightRef.current) return;
+    if (forceLike && liked) return;
+    likeInFlightRef.current = true;
+    const prev = liked;
+    setLiked(!prev);
+    try {
+      const next = await toggleLike(reel, currentMember, prev);
+      setLiked(next);
+    } catch {
+      setLiked(prev);
+    } finally {
+      likeInFlightRef.current = false;
+    }
+  };
+
   const handleDoubleTap = () => {
+    const now = Date.now();
+    if (now - lastDoubleTapFiredAtRef.current < 420) return;
+    lastDoubleTapFiredAtRef.current = now;
     setShowHeartPop(true);
     window.setTimeout(() => setShowHeartPop(false), 750);
     if (!liked) {
-      setLiked(true);
-      void toggleLike(reel, currentMember, false)
-        .then((next) => setLiked(next))
-        .catch(() => setLiked(false));
+      void handleLikeToggle(true);
     }
   };
 
@@ -265,16 +287,7 @@ function ReelItem({
           <div className="flex flex-col items-center gap-1 text-white">
             <button
               type="button"
-              onClick={async () => {
-                const prev = liked;
-                setLiked(!prev);
-                try {
-                  const next = await toggleLike(reel, currentMember, prev);
-                  setLiked(next);
-                } catch {
-                  setLiked(prev);
-                }
-              }}
+              onClick={() => void handleLikeToggle(false)}
               className="cursor-pointer"
               aria-label={liked ? 'Quitar me gusta' : 'Me gusta'}
             >

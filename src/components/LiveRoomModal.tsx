@@ -1,17 +1,22 @@
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  Check,
   CornerDownRight,
-  Eye,
+  Hand,
   Heart,
+  LayoutGrid,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
   Monitor,
   MonitorOff,
+  Pin,
   Radio,
   RefreshCw,
   Send,
+  UserMinus,
+  UserPlus,
   Users,
   Video,
   VideoOff,
@@ -22,17 +27,29 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { db } from '../lib/firebase';
 import {
-  addLiveIceCandidate,
+  buildLiveStreamId,
   createLiveSession,
+  deleteLiveStream,
   endLiveSession,
+  hostUpdateLivePeerStage,
   joinLiveAsViewer,
   leaveLivePeer,
   sendLiveComment,
-  setLivePeerAnswer,
-  setLivePeerOffer,
+  setLiveStreamAnswer,
+  updateLivePeerMediaState,
+  updateLivePeerStage,
   updateLiveSessionHeartbeat,
+  upsertLiveStreamOffer,
+  addLiveStreamIceCandidate,
 } from '../lib/socialService';
-import type { LiveComment, LivePeer, LiveSession, Member } from '../types/social';
+import type {
+  LiveComment,
+  LiveMediaMode,
+  LivePeer,
+  LiveSession,
+  LiveStreamLink,
+  Member,
+} from '../types/social';
 import { SCHEMA_LIMITS } from '../types/social';
 import { Avatar } from './Avatar';
 
@@ -45,6 +62,7 @@ const RTC_CONFIG: RTCConfiguration = {
 };
 
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👏'];
+const MAX_STAGE_GUESTS = 7; // Host + up to 7 co-hosts = 8 broadcasters max
 type FacecamCorner = 'br' | 'bl' | 'tr' | 'tl';
 const CORNER_ORDER: FacecamCorner[] = ['br', 'bl', 'tr', 'tl'];
 
@@ -52,6 +70,27 @@ interface FloatingReaction {
   id: string;
   emoji: string;
   offsetX: number;
+}
+
+interface RemoteStreamEntry {
+  stream: MediaStream;
+  senderId: string;
+  senderPeerId: string;
+  senderUsername: string;
+  senderPhotoURL: string;
+}
+
+interface StageTile {
+  uid: string;
+  peerId: string;
+  username: string;
+  photoURL: string;
+  isHostTile: boolean;
+  isSelf: boolean;
+  stream: MediaStream | null;
+  mediaMode: LiveMediaMode;
+  micMuted: boolean;
+  cameraOff: boolean;
 }
 
 interface LiveRoomModalProps {
@@ -70,6 +109,159 @@ function formatLiveDuration(sec: number): string {
     return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   }
   return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+}
+
+interface StageTileVideoProps {
+  tile: StageTile;
+  facingMode: 'user' | 'environment';
+  viewerAudioMuted: boolean;
+  fitContain: boolean;
+  isMultiStage: boolean;
+  isPinned: boolean;
+  canKick: boolean;
+  onTogglePin: () => void;
+  onKickGuest: () => void;
+  onAutoplayBlocked: () => void;
+}
+
+function StageTileVideo({
+  tile,
+  facingMode,
+  viewerAudioMuted,
+  fitContain,
+  isMultiStage,
+  isPinned,
+  canKick,
+  onTogglePin,
+  onKickGuest,
+  onAutoplayBlocked,
+}: StageTileVideoProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [hasVideoFrame, setHasVideoFrame] = useState(false);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (!tile.stream) {
+      el.srcObject = null;
+      setHasVideoFrame(false);
+      return;
+    }
+
+    el.srcObject = tile.stream;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        if (!tile.isSelf && el) {
+          el.muted = true;
+          void el.play().catch(() => {});
+          onAutoplayBlocked();
+        }
+      });
+    }
+
+    const checkFrame = () => {
+      if (el.videoWidth > 0 && el.videoHeight > 0) {
+        setHasVideoFrame(true);
+      }
+    };
+    checkFrame();
+    el.addEventListener('loadedmetadata', checkFrame);
+    el.addEventListener('resize', checkFrame);
+    return () => {
+      el.removeEventListener('loadedmetadata', checkFrame);
+      el.removeEventListener('resize', checkFrame);
+    };
+  }, [onAutoplayBlocked, tile.isSelf, tile.stream]);
+
+  const showContain =
+    tile.mediaMode === 'screen' || isPinned || fitContain;
+  const mirrorSelfCam =
+    tile.isSelf && tile.mediaMode === 'camera' && facingMode === 'user';
+  const showAvatarOverlay =
+    tile.cameraOff ||
+    tile.mediaMode === 'audio' ||
+    !tile.stream ||
+    (!hasVideoFrame && tile.mediaMode === 'camera');
+
+  return (
+    <div
+      className={`relative w-full h-full overflow-hidden bg-[#0E0E0E] ${
+        isMultiStage ? 'rounded-xl border border-white/15' : ''
+      }`}
+    >
+      <video
+        ref={videoRef}
+        autoPlay
+        muted={tile.isSelf || viewerAudioMuted}
+        playsInline
+        className={`w-full h-full ${
+          showContain ? 'object-contain bg-black' : 'object-cover'
+        } ${mirrorSelfCam ? 'scale-x-[-1]' : ''} ${
+          tile.cameraOff && tile.mediaMode !== 'screen' ? 'opacity-0' : 'opacity-100'
+        }`}
+      />
+
+      {showAvatarOverlay && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#121212] gap-2 p-3">
+          <Avatar src={tile.photoURL} username={tile.username} size={isMultiStage ? 'lg' : 'xl'} />
+          <p className="text-[11px] text-[#A8A8A8] text-center">
+            {tile.stream ? 'Cámara apagada (audio)' : 'Conectando...'}
+          </p>
+        </div>
+      )}
+
+      {/* Tile Header Actions (Pin / Kick) */}
+      {isMultiStage && (
+        <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onTogglePin}
+            className={`p-1.5 rounded-full backdrop-blur-md cursor-pointer transition-colors ${
+              isPinned
+                ? 'bg-[#0095F6] text-white'
+                : 'bg-black/65 hover:bg-black/85 text-white border border-white/15'
+            }`}
+            title={isPinned ? 'Quitar fijado' : 'Fijar en grande'}
+          >
+            <Pin className="w-3.5 h-3.5" />
+          </button>
+          {canKick && (
+            <button
+              type="button"
+              onClick={onKickGuest}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#ED4956]/90 hover:bg-[#ED4956] text-[10px] font-bold text-white backdrop-blur-md cursor-pointer"
+              title="Bajar del directo"
+            >
+              <UserMinus className="w-3 h-3" />
+              <span>Bajar</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Participant Name & Status Badge */}
+      {isMultiStage && (
+        <div className="absolute bottom-2 left-2 z-20 flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/70 border border-white/15 backdrop-blur-md max-w-[85%]">
+          <Avatar src={tile.photoURL} username={tile.username} size="xs" />
+          <span className="text-[11px] font-semibold text-white truncate">
+            @{tile.username}
+          </span>
+          {tile.isHostTile && (
+            <span className="px-1.5 py-0.5 rounded bg-[#FF3040] text-[9px] font-extrabold text-white uppercase">
+              Host
+            </span>
+          )}
+          {tile.mediaMode === 'screen' && (
+            <Monitor className="w-3 h-3 text-[#0095F6] shrink-0" />
+          )}
+          {tile.micMuted && (
+            <MicOff className="w-3 h-3 text-[#ED4956] shrink-0" />
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function LiveRoomModal({
@@ -93,17 +285,27 @@ export function LiveRoomModal({
   const [startingLive, setStartingLive] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Media controls
+  // Local broadcaster controls (for Host AND on-stage Co-hosts)
+  const [myPeerIdState, setMyPeerIdState] = useState<string | null>(
+    isHost ? 'host' : null,
+  );
+  const [localPreviewStream, setLocalPreviewStream] = useState<MediaStream | null>(null);
+  const [localMediaReady, setLocalMediaReady] = useState(false);
   const [sourceMode, setSourceMode] = useState<'camera' | 'screen'>('camera');
   const [facecamEnabled, setFacecamEnabled] = useState(false);
   const [facecamCorner, setFacecamCorner] = useState<FacecamCorner>('br');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+
+  // Remote playback & layout state
+  const [remoteStreams, setRemoteStreams] = useState<Map<string, RemoteStreamEntry>>(
+    () => new Map(),
+  );
   const [viewerAudioMuted, setViewerAudioMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [isLandscapeStream, setIsLandscapeStream] = useState(false);
   const [fitContain, setFitContain] = useState(false);
+  const [pinnedUid, setPinnedUid] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Live stats & chat
@@ -115,14 +317,13 @@ export function LiveRoomModal({
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
 
   const modalStageRef = useRef<HTMLDivElement | null>(null);
-  const hostVideoRef = useRef<HTMLVideoElement | null>(null);
-  const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const facecamStreamRef = useRef<MediaStream | null>(null);
   const facecamCornerRef = useRef<FacecamCorner>('br');
   const facingModeRef = useRef<'user' | 'environment'>('user');
+  const sourceModeRef = useRef<'camera' | 'screen'>('camera');
   const audioCtxRef = useRef<AudioContext | null>(null);
   const compositorTimerRef = useRef<number | null>(null);
   const compositorStreamRef = useRef<MediaStream | null>(null);
@@ -130,11 +331,10 @@ export function LiveRoomModal({
     screenVid: HTMLVideoElement;
     camVid: HTMLVideoElement;
   } | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
   const commentsEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Host multi-peer refs
-  const hostPcsRef = useRef<
+  // Outgoing sender WebRTC connections keyed by streamId (`${senderUid}__${receiverPeerId}`)
+  const senderPcsRef = useRef<
     Map<
       string,
       {
@@ -147,16 +347,26 @@ export function LiveRoomModal({
     >
   >(new Map());
 
-  // Viewer single-peer refs
-  const viewerPeerIdRef = useRef<string | null>(null);
-  const viewerPcRef = useRef<RTCPeerConnection | null>(null);
-  const viewerOfferAppliedRef = useRef(false);
-  const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const viewerAddedIceIdsRef = useRef<Set<string>>(new Set());
+  // Incoming receiver WebRTC connections keyed by streamId (`${senderUid}__${receiverPeerId}`)
+  const receiverPcsRef = useRef<
+    Map<
+      string,
+      {
+        pc: RTCPeerConnection;
+        senderId: string;
+        offerApplied: boolean;
+        pendingIce: RTCIceCandidateInit[];
+        addedIceIds: Set<string>;
+        unsubIce?: () => void;
+      }
+    >
+  >(new Map());
 
+  const viewerPeerIdRef = useRef<string | null>(isHost ? 'host' : null);
   const activeLiveIdRef = useRef<string | null>(liveSession?.id || null);
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const commentsHydratedRef = useRef(false);
+  const stageAcquireLockRef = useRef(false);
 
   const canShareScreen =
     typeof navigator !== 'undefined' &&
@@ -174,7 +384,11 @@ export function LiveRoomModal({
     facingModeRef.current = facingMode;
   }, [facingMode]);
 
-  const uniqueViewers = useMemo(() => {
+  useEffect(() => {
+    sourceModeRef.current = sourceMode;
+  }, [sourceMode]);
+
+  const activePeers = useMemo(() => {
     const map = new Map<string, LivePeer>();
     for (const p of peers) {
       if (p.status !== 'left') {
@@ -183,6 +397,36 @@ export function LiveRoomModal({
     }
     return Array.from(map.values());
   }, [peers]);
+
+  const myPeer = useMemo(() => {
+    if (isHost) return null;
+    if (myPeerIdState) {
+      const exact = peers.find((p) => p.id === myPeerIdState);
+      if (exact) return exact;
+    }
+    return peers.find((p) => p.viewerId === currentMember.uid && p.status !== 'left') || null;
+  }, [currentMember.uid, isHost, myPeerIdState, peers]);
+
+  const onStageGuests = useMemo(
+    () => activePeers.filter((p) => p.stageStatus === 'on_stage'),
+    [activePeers],
+  );
+  const stageRequests = useMemo(
+    () => activePeers.filter((p) => p.stageStatus === 'requested'),
+    [activePeers],
+  );
+  const stageViewersOnly = useMemo(
+    () => activePeers.filter((p) => p.stageStatus !== 'on_stage'),
+    [activePeers],
+  );
+
+  const amIOnStage = isHost || myPeer?.stageStatus === 'on_stage';
+  const amIBroadcasting =
+    (isHost && phase === 'live') ||
+    (!isHost && myPeer?.stageStatus === 'on_stage' && localMediaReady && phase !== 'ended');
+
+  const currentLocalMediaMode: LiveMediaMode =
+    sourceMode === 'screen' ? 'screen' : cameraOff ? 'audio' : 'camera';
 
   const spawnFloatingReaction = useCallback((emoji: string) => {
     const id = `fx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -218,7 +462,7 @@ export function LiveRoomModal({
     }
   }, []);
 
-  const cleanupAllRtc = useCallback(() => {
+  const stopLocalMediaOnly = useCallback(() => {
     stopCompositor();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -237,36 +481,53 @@ export function LiveRoomModal({
       facecamStreamRef.current = null;
     }
     cleanupAudioMixer();
+    setLocalPreviewStream(null);
+    setLocalMediaReady(false);
+    setFacecamEnabled(false);
+    setSourceMode('camera');
+  }, [cleanupAudioMixer, stopCompositor]);
 
-    hostPcsRef.current.forEach((entry) => {
+  const stopOutgoingSenderPcs = useCallback(() => {
+    const liveId = activeLiveIdRef.current;
+    senderPcsRef.current.forEach((entry, streamId) => {
+      entry.unsubIce?.();
+      entry.pc.close();
+      if (liveId) {
+        void deleteLiveStream(liveId, streamId);
+      }
+    });
+    senderPcsRef.current.clear();
+  }, []);
+
+  const cleanupAllRtc = useCallback(() => {
+    stopOutgoingSenderPcs();
+    stopLocalMediaOnly();
+
+    receiverPcsRef.current.forEach((entry) => {
       entry.unsubIce?.();
       entry.pc.close();
     });
-    hostPcsRef.current.clear();
+    receiverPcsRef.current.clear();
+    setRemoteStreams(new Map());
 
-    if (viewerPcRef.current) {
-      viewerPcRef.current.close();
-      viewerPcRef.current = null;
-    }
-    if (activeLiveIdRef.current && viewerPeerIdRef.current) {
+    if (activeLiveIdRef.current && viewerPeerIdRef.current && viewerPeerIdRef.current !== 'host') {
       void leaveLivePeer(activeLiveIdRef.current, viewerPeerIdRef.current);
       viewerPeerIdRef.current = null;
     }
-  }, [cleanupAudioMixer, stopCompositor]);
+  }, [stopLocalMediaOnly, stopOutgoingSenderPcs]);
 
   const pushStreamToPeers = useCallback(
     (stream: MediaStream, highBitrate = false) => {
-      const newVideoTrack = stream.getVideoTracks()[0];
-      const newAudioTrack = stream.getAudioTracks()[0];
+      const newVideoTrack = stream.getVideoTracks()[0] || null;
+      const newAudioTrack = stream.getAudioTracks()[0] || null;
+      setLocalPreviewStream(stream);
 
-      if (hostVideoRef.current) {
-        hostVideoRef.current.srcObject = stream;
-      }
-
-      hostPcsRef.current.forEach(({ pc }) => {
-        pc.getSenders().forEach((sender) => {
-          if (sender.track?.kind === 'video' && newVideoTrack) {
-            void sender.replaceTrack(newVideoTrack);
+      senderPcsRef.current.forEach(({ pc }) => {
+        pc.getTransceivers().forEach((transceiver) => {
+          const kind = transceiver.receiver.track.kind;
+          const sender = transceiver.sender;
+          if (kind === 'video') {
+            void sender.replaceTrack(newVideoTrack).catch(() => {});
             try {
               const params = sender.getParameters();
               if (!params.encodings || params.encodings.length === 0) {
@@ -277,13 +538,37 @@ export function LiveRoomModal({
             } catch {
               // Ignore bitrate tuning if unsupported
             }
-          } else if (sender.track?.kind === 'audio' && newAudioTrack) {
-            void sender.replaceTrack(newAudioTrack);
+          } else if (kind === 'audio') {
+            void sender.replaceTrack(newAudioTrack).catch(() => {});
           }
         });
       });
     },
     [],
+  );
+
+  // Sync own media state to Firestore so other tiles show MicMuted / CameraOff / Screen badges
+  const syncMyMediaState = useCallback(
+    (mode: LiveMediaMode, mutedVal: boolean, camOffVal: boolean) => {
+      const liveId = activeLiveIdRef.current;
+      if (!liveId) return;
+      if (isHost && phase === 'live') {
+        void updateLiveSessionHeartbeat(liveId, activePeers.length, {
+          hostMediaMode: mode,
+          hostMicMuted: mutedVal,
+          hostCameraOff: camOffVal,
+        });
+      } else if (!isHost && viewerPeerIdRef.current && viewerPeerIdRef.current !== 'host') {
+        void updateLivePeerMediaState({
+          liveId,
+          peerId: viewerPeerIdRef.current,
+          mediaMode: mode,
+          micMuted: mutedVal,
+          cameraOff: camOffVal,
+        });
+      }
+    },
+    [activePeers.length, isHost, phase],
   );
 
   const buildMixedAudioTrack = useCallback(
@@ -349,7 +634,6 @@ export function LiveRoomModal({
         const drawFrame = () => {
           if (!ctx) return;
 
-          // Match screen aspect ratio capped at 1920x1080
           if (screenVid.videoWidth > 0 && screenVid.videoHeight > 0) {
             const targetW = Math.min(1920, screenVid.videoWidth);
             const targetH = Math.round(
@@ -444,25 +728,75 @@ export function LiveRoomModal({
     [buildMixedAudioTrack, pushStreamToPeers, stopCompositor],
   );
 
-  // Host: Acquire camera + microphone stream on preview/live
-  const acquireHostCamera = useCallback(
-    async (mode: 'user' | 'environment') => {
+  // Acquire camera + microphone stream (with clean audio-only / empty fallback so PCs without cam can join stage & share screen)
+  const acquireStageCamera = useCallback(
+    async (mode: 'user' | 'environment', preferAudioOnly = false) => {
       setErrorMsg('');
       if (!navigator.mediaDevices?.getUserMedia) {
-        setErrorMsg('Tu navegador no soporta cámara en directo.');
-        return null;
+        const empty = new MediaStream();
+        localStreamRef.current = empty;
+        setCameraOff(true);
+        setSourceMode('camera');
+        setLocalMediaReady(true);
+        pushStreamToPeers(empty, false);
+        return empty;
+      }
+
+      if (!preferAudioOnly) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: true,
+          });
+
+          stopCompositor();
+          if (screenStreamRef.current) {
+            screenStreamRef.current.getTracks().forEach((t) => t.stop());
+            screenStreamRef.current = null;
+          }
+          if (facecamStreamRef.current) {
+            facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+            facecamStreamRef.current = null;
+          }
+          cleanupAudioMixer();
+
+          const oldLocal = localStreamRef.current;
+          const oldMic = micStreamRef.current;
+
+          micStreamRef.current = new MediaStream(stream.getAudioTracks());
+          localStreamRef.current = stream;
+
+          stream.getAudioTracks().forEach((t) => {
+            t.enabled = !micMuted;
+          });
+          stream.getVideoTracks().forEach((t) => {
+            t.enabled = !cameraOff;
+          });
+
+          setFacecamEnabled(false);
+          setSourceMode('camera');
+          setLocalMediaReady(true);
+          pushStreamToPeers(stream, false);
+          syncMyMediaState(cameraOff ? 'audio' : 'camera', micMuted, cameraOff);
+
+          if (oldLocal && oldLocal !== stream) {
+            oldLocal.getTracks().forEach((t) => t.stop());
+          }
+          if (oldMic) {
+            oldMic.getTracks().forEach((t) => t.stop());
+          }
+          return stream;
+        } catch {
+          // Fall through to audio-only
+        }
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: mode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: true,
-        });
-
+        const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
         stopCompositor();
         if (screenStreamRef.current) {
           screenStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -472,68 +806,46 @@ export function LiveRoomModal({
           facecamStreamRef.current.getTracks().forEach((t) => t.stop());
           facecamStreamRef.current = null;
         }
-        cleanupAudioMixer();
-
         const oldLocal = localStreamRef.current;
         const oldMic = micStreamRef.current;
-
-        micStreamRef.current = new MediaStream(stream.getAudioTracks());
-        localStreamRef.current = stream;
-
-        stream.getAudioTracks().forEach((t) => {
+        micStreamRef.current = audioOnly;
+        localStreamRef.current = audioOnly;
+        audioOnly.getAudioTracks().forEach((t) => {
           t.enabled = !micMuted;
         });
-        stream.getVideoTracks().forEach((t) => {
-          t.enabled = !cameraOff;
-        });
-
+        setCameraOff(true);
         setFacecamEnabled(false);
         setSourceMode('camera');
-        setIsLandscapeStream(false);
-        pushStreamToPeers(stream, false);
-
-        if (oldLocal && oldLocal !== stream) {
+        setLocalMediaReady(true);
+        pushStreamToPeers(audioOnly, false);
+        syncMyMediaState('audio', micMuted, true);
+        if (oldLocal && oldLocal !== audioOnly) {
           oldLocal.getTracks().forEach((t) => t.stop());
         }
         if (oldMic) {
           oldMic.getTracks().forEach((t) => t.stop());
         }
-        return stream;
+        return audioOnly;
       } catch {
-        // Fallback to audio-only on desktop PCs without a webcam so they can share screen
-        try {
-          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
-          stopCompositor();
-          const oldLocal = localStreamRef.current;
-          const oldMic = micStreamRef.current;
-          micStreamRef.current = audioOnly;
-          localStreamRef.current = audioOnly;
-          audioOnly.getAudioTracks().forEach((t) => {
-            t.enabled = !micMuted;
-          });
-          setCameraOff(true);
-          setFacecamEnabled(false);
-          setSourceMode('camera');
-          pushStreamToPeers(audioOnly, false);
-          if (oldLocal && oldLocal !== audioOnly) {
-            oldLocal.getTracks().forEach((t) => t.stop());
-          }
-          if (oldMic) {
-            oldMic.getTracks().forEach((t) => t.stop());
-          }
-          return audioOnly;
-        } catch {
-          setErrorMsg(
-            'Sin cámara detectada: pulsa "Compartir pantalla" para emitir tu juego o permite el micrófono.',
-          );
-          return null;
-        }
+        const empty = new MediaStream();
+        localStreamRef.current = empty;
+        setCameraOff(true);
+        setMicMuted(true);
+        setFacecamEnabled(false);
+        setSourceMode('camera');
+        setLocalMediaReady(true);
+        pushStreamToPeers(empty, false);
+        syncMyMediaState('audio', true, true);
+        setErrorMsg(
+          'Sin cámara/micro detectado: pulsa "Compartir pantalla" para enseñar tu pantalla.',
+        );
+        return empty;
       }
     },
-    [cameraOff, cleanupAudioMixer, micMuted, pushStreamToPeers, stopCompositor],
+    [cameraOff, cleanupAudioMixer, micMuted, pushStreamToPeers, stopCompositor, syncMyMediaState],
   );
 
-  // Host: Start screen sharing (with optional game/system audio + mic mix + optional facecam PiP)
+  // Start screen sharing (works for BOTH Host AND any Co-host on stage!)
   const startScreenShare = useCallback(async () => {
     setErrorMsg('');
     if (!canShareScreen) {
@@ -584,20 +896,18 @@ export function LiveRoomModal({
       }
       screenStreamRef.current = displayStream;
 
-      // Stop old standalone camera video tracks
       if (localStreamRef.current) {
         localStreamRef.current.getVideoTracks().forEach((t) => t.stop());
       }
 
-      // If user already had camera ON while live, offer facecam or keep off until toggled?
-      // Preserve facecam only if facecamStreamRef is already active; otherwise user toggles Cámara on demand!
       setCameraOff(false);
       setSourceMode('screen');
-      setIsLandscapeStream(true);
       setFitContain(true);
+      setLocalMediaReady(true);
       applyScreenOutputStream(displayStream, facecamStreamRef.current);
+      syncMyMediaState('screen', micMuted, false);
 
-      if (activeLiveIdRef.current && phase === 'live') {
+      if (activeLiveIdRef.current && (phase === 'live' || !isHost)) {
         void sendLiveComment({
           liveId: activeLiveIdRef.current,
           author: currentMember,
@@ -608,12 +918,12 @@ export function LiveRoomModal({
 
       screenVideoTrack.onended = () => {
         void (async () => {
-          await acquireHostCamera(facingModeRef.current);
+          await acquireStageCamera(facingModeRef.current);
           if (activeLiveIdRef.current) {
             void sendLiveComment({
               liveId: activeLiveIdRef.current,
               author: currentMember,
-              text: 'volvió a la cámara 📷',
+              text: 'dejó de compartir pantalla',
               kind: 'system',
             });
           }
@@ -623,17 +933,19 @@ export function LiveRoomModal({
       setErrorMsg('No se inició la captura de pantalla (cancelada o sin permiso).');
     }
   }, [
-    acquireHostCamera,
+    acquireStageCamera,
     applyScreenOutputStream,
     canShareScreen,
     currentMember,
+    isHost,
     micMuted,
     phase,
+    syncMyMediaState,
   ]);
 
   const stopScreenShareToCamera = useCallback(async () => {
-    await acquireHostCamera(facingModeRef.current);
-    if (activeLiveIdRef.current && phase === 'live') {
+    await acquireStageCamera(facingModeRef.current);
+    if (activeLiveIdRef.current && (phase === 'live' || !isHost)) {
       void sendLiveComment({
         liveId: activeLiveIdRef.current,
         author: currentMember,
@@ -641,9 +953,9 @@ export function LiveRoomModal({
         kind: 'system',
       });
     }
-  }, [acquireHostCamera, currentMember, phase]);
+  }, [acquireStageCamera, currentMember, isHost, phase]);
 
-  // Toggle optional Facecam PiP overlay while sharing screen
+  // Toggle optional Facecam PiP overlay while sharing screen (works for Host AND Co-hosts!)
   const toggleFacecamOverlay = useCallback(async () => {
     if (sourceMode !== 'screen' || !screenStreamRef.current) return;
     setErrorMsg('');
@@ -685,19 +997,36 @@ export function LiveRoomModal({
     });
   };
 
+  // Host acquires camera on mount
   useEffect(() => {
     if (!isHost) return;
-    void acquireHostCamera(facingMode);
-    // Only run on mount
+    void acquireStageCamera(facingMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isHost]);
 
-  // Attach host preview stream whenever ref mounts
+  // When a non-host becomes 'on_stage' (e.g., Host accepted their request), auto-acquire local stage stream
   useEffect(() => {
-    if (isHost && hostVideoRef.current && localStreamRef.current) {
-      hostVideoRef.current.srcObject = localStreamRef.current;
+    if (isHost) return;
+    if (myPeer?.stageStatus === 'on_stage') {
+      if (!localMediaReady && !stageAcquireLockRef.current) {
+        stageAcquireLockRef.current = true;
+        void acquireStageCamera(facingModeRef.current).finally(() => {
+          stageAcquireLockRef.current = false;
+        });
+      }
+    } else if (myPeer && localMediaReady) {
+      // Kicked or stepped down from stage
+      stopOutgoingSenderPcs();
+      stopLocalMediaOnly();
     }
-  }, [isHost, phase, sourceMode, facecamEnabled]);
+  }, [
+    acquireStageCamera,
+    isHost,
+    localMediaReady,
+    myPeer,
+    stopLocalMediaOnly,
+    stopOutgoingSenderPcs,
+  ]);
 
   // Live duration timer
   useEffect(() => {
@@ -708,7 +1037,7 @@ export function LiveRoomModal({
     return () => window.clearInterval(timer);
   }, [phase]);
 
-  // Fullscreen state sync
+  // Fullscreen sync
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -717,7 +1046,7 @@ export function LiveRoomModal({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Subscribe to live session doc updates (detect ended for viewers)
+  // Subscribe to live session doc updates (host metadata + detect ended)
   useEffect(() => {
     if (!activeLiveId) return;
     const unsub = onSnapshot(doc(db, 'lives', activeLiveId), (snap) => {
@@ -734,7 +1063,7 @@ export function LiveRoomModal({
     return () => unsub();
   }, [activeLiveId]);
 
-  // Subscribe to live comments & floating emoji bursts
+  // Subscribe to live comments & floating reactions
   useEffect(() => {
     if (!activeLiveId) return;
     commentsHydratedRef.current = false;
@@ -775,161 +1104,10 @@ export function LiveRoomModal({
     commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [comments.length]);
 
-  // Subscribe to active peers list (for viewer count & host WebRTC signaling)
-  useEffect(() => {
-    if (!activeLiveId || phase === 'ended') return;
-
-    const unsubPeers = onSnapshot(
-      query(
-        collection(db, 'lives', activeLiveId, 'peers'),
-        where('visibility', '==', 'circle'),
-        limit(50),
-      ),
-      (snap) => {
-        const currentPeers = snap.docs.map((d) => d.data() as LivePeer);
-        setPeers(currentPeers);
-
-        if (!isHost || !localStreamRef.current) return;
-
-        const activeIds = new Set<string>();
-        for (const peer of currentPeers) {
-          if (peer.status === 'left') continue;
-          activeIds.add(peer.id);
-
-          let entry = hostPcsRef.current.get(peer.id);
-          if (!entry) {
-            const pc = new RTCPeerConnection(RTC_CONFIG);
-            const stream = localStreamRef.current;
-            stream.getTracks().forEach((track) => {
-              const sender = pc.addTrack(track, stream);
-              if (track.kind === 'video') {
-                try {
-                  const params = sender.getParameters();
-                  if (!params.encodings || params.encodings.length === 0) {
-                    params.encodings = [{}];
-                  }
-                  params.encodings[0].maxBitrate =
-                    sourceMode === 'screen' ? 2_800_000 : 1_200_000;
-                  void sender.setParameters(params).catch(() => {});
-                } catch {
-                  // Ignore bitrate tuning if unsupported
-                }
-              }
-            });
-
-            const newEntry = {
-              pc,
-              answerApplied: false,
-              pendingIce: [] as RTCIceCandidateInit[],
-              addedIceIds: new Set<string>(),
-              unsubIce: undefined as (() => void) | undefined,
-            };
-            hostPcsRef.current.set(peer.id, newEntry);
-            entry = newEntry;
-
-            pc.onicecandidate = (event) => {
-              if (event.candidate) {
-                void addLiveIceCandidate({
-                  liveId: activeLiveId,
-                  peerId: peer.id,
-                  role: 'host',
-                  senderId: currentMember.uid,
-                  candidateJson: JSON.stringify(event.candidate.toJSON()),
-                });
-              }
-            };
-
-            pc.onconnectionstatechange = () => {
-              if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
-                newEntry.unsubIce?.();
-                pc.close();
-                hostPcsRef.current.delete(peer.id);
-              }
-            };
-
-            newEntry.unsubIce = onSnapshot(
-              collection(db, 'lives', activeLiveId, 'peers', peer.id, 'viewerCandidates'),
-              async (iceSnap) => {
-                for (const d of iceSnap.docs) {
-                  if (newEntry.addedIceIds.has(d.id)) continue;
-                  newEntry.addedIceIds.add(d.id);
-                  const raw = d.data() as { candidate: string };
-                  try {
-                    const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
-                    if (pc.remoteDescription) {
-                      await pc.addIceCandidate(new RTCIceCandidate(parsed));
-                    } else {
-                      newEntry.pendingIce.push(parsed);
-                    }
-                  } catch {
-                    // Ignore malformed candidate
-                  }
-                }
-              },
-            );
-
-            void (async () => {
-              try {
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                await setLivePeerOffer({
-                  liveId: activeLiveId,
-                  peerId: peer.id,
-                  offerSdp: JSON.stringify(offer),
-                });
-              } catch {
-                // Ignore offer error if peer disconnected
-              }
-            })();
-          }
-
-          if (peer.answerSdp && !entry.answerApplied) {
-            entry.answerApplied = true;
-            void (async () => {
-              try {
-                const answerDesc = JSON.parse(peer.answerSdp) as RTCSessionDescriptionInit;
-                await entry.pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
-                for (const ice of entry.pendingIce) {
-                  await entry.pc.addIceCandidate(new RTCIceCandidate(ice));
-                }
-                entry.pendingIce = [];
-              } catch {
-                // Ignore SDP race
-              }
-            })();
-          }
-        }
-
-        // Clean up disconnected peers
-        hostPcsRef.current.forEach((entry, pid) => {
-          if (!activeIds.has(pid)) {
-            entry.unsubIce?.();
-            entry.pc.close();
-            hostPcsRef.current.delete(pid);
-          }
-        });
-      },
-    );
-
-    return () => unsubPeers();
-  }, [activeLiveId, currentMember.uid, isHost, phase, sourceMode]);
-
-  // Host periodic heartbeat + viewer count sync
-  useEffect(() => {
-    if (!isHost || phase !== 'live' || !activeLiveId) return;
-    void updateLiveSessionHeartbeat(activeLiveId, uniqueViewers.length);
-    const timer = window.setInterval(() => {
-      void updateLiveSessionHeartbeat(activeLiveId, uniqueViewers.length);
-    }, 20_000);
-    return () => window.clearInterval(timer);
-  }, [activeLiveId, isHost, phase, uniqueViewers.length]);
-
-  // Viewer WebRTC join & signaling
+  // Viewer joins /lives/{liveId}/peers on mount to get myPeerId
   useEffect(() => {
     if (isHost || !liveSession || liveSession.status === 'ended') return;
     let cancelled = false;
-    let unsubPeerDoc: (() => void) | undefined;
-    let unsubHostIce: (() => void) | undefined;
 
     (async () => {
       try {
@@ -942,110 +1120,7 @@ export function LiveRoomModal({
           return;
         }
         viewerPeerIdRef.current = peerId;
-
-        const pc = new RTCPeerConnection(RTC_CONFIG);
-        viewerPcRef.current = pc;
-
-        const remoteStream = new MediaStream();
-        remoteStreamRef.current = remoteStream;
-
-        pc.ontrack = (event) => {
-          const incomingTracks = event.streams[0]?.getTracks() || [event.track];
-          incomingTracks.forEach((t) => {
-            if (!remoteStream.getTracks().some((existing) => existing.id === t.id)) {
-              remoteStream.addTrack(t);
-            }
-          });
-          if (viewerVideoRef.current) {
-            viewerVideoRef.current.srcObject = remoteStream;
-            viewerVideoRef.current
-              .play()
-              .then(() => {
-                setAutoplayBlocked(false);
-                setPhase('live');
-              })
-              .catch(() => {
-                if (viewerVideoRef.current) {
-                  viewerVideoRef.current.muted = true;
-                  setViewerAudioMuted(true);
-                  void viewerVideoRef.current.play().catch(() => {});
-                }
-                setAutoplayBlocked(true);
-                setPhase('live');
-              });
-          } else {
-            setPhase('live');
-          }
-        };
-
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') {
-            setPhase('live');
-          }
-        };
-
-        pc.onicecandidate = (event) => {
-          if (event.candidate) {
-            void addLiveIceCandidate({
-              liveId: liveSession.id,
-              peerId,
-              role: 'viewer',
-              senderId: currentMember.uid,
-              candidateJson: JSON.stringify(event.candidate.toJSON()),
-            });
-          }
-        };
-
-        unsubHostIce = onSnapshot(
-          collection(db, 'lives', liveSession.id, 'peers', peerId, 'hostCandidates'),
-          async (snap) => {
-            for (const d of snap.docs) {
-              if (viewerAddedIceIdsRef.current.has(d.id)) continue;
-              viewerAddedIceIdsRef.current.add(d.id);
-              const raw = d.data() as { candidate: string };
-              try {
-                const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
-                if (pc.remoteDescription) {
-                  await pc.addIceCandidate(new RTCIceCandidate(parsed));
-                } else {
-                  viewerPendingIceRef.current.push(parsed);
-                }
-              } catch {
-                // Ignore invalid ICE
-              }
-            }
-          },
-        );
-
-        unsubPeerDoc = onSnapshot(
-          doc(db, 'lives', liveSession.id, 'peers', peerId),
-          async (snap) => {
-            if (!snap.exists()) return;
-            const peerData = snap.data() as LivePeer;
-            if (peerData.offerSdp && !viewerOfferAppliedRef.current) {
-              viewerOfferAppliedRef.current = true;
-              try {
-                const offerDesc = JSON.parse(peerData.offerSdp) as RTCSessionDescriptionInit;
-                await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
-                for (const ice of viewerPendingIceRef.current) {
-                  await pc.addIceCandidate(new RTCIceCandidate(ice));
-                }
-                viewerPendingIceRef.current = [];
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                await setLivePeerAnswer({
-                  liveId: liveSession.id,
-                  peerId,
-                  answerSdp: JSON.stringify(answer),
-                });
-                setPhase('live');
-              } catch {
-                setErrorMsg('No se pudo conectar la señal de vídeo.');
-              }
-            }
-          },
-        );
-
+        setMyPeerIdState(peerId);
         void sendLiveComment({
           liveId: liveSession.id,
           author: currentMember,
@@ -1061,17 +1136,375 @@ export function LiveRoomModal({
 
     return () => {
       cancelled = true;
-      unsubPeerDoc?.();
-      unsubHostIce?.();
     };
   }, [currentMember, isHost, liveSession]);
+
+  // Subscribe to peers collection
+  useEffect(() => {
+    if (!activeLiveId || phase === 'ended') return;
+    const unsubPeers = onSnapshot(
+      query(
+        collection(db, 'lives', activeLiveId, 'peers'),
+        where('visibility', '==', 'circle'),
+        limit(50),
+      ),
+      (snap) => {
+        setPeers(snap.docs.map((d) => d.data() as LivePeer));
+      },
+    );
+    return () => unsubPeers();
+  }, [activeLiveId, phase]);
+
+  // Host periodic heartbeat + viewer count + media state sync
+  useEffect(() => {
+    if (!isHost || phase !== 'live' || !activeLiveId) return;
+    void updateLiveSessionHeartbeat(activeLiveId, activePeers.length, {
+      hostMediaMode: currentLocalMediaMode,
+      hostMicMuted: micMuted,
+      hostCameraOff: sourceMode === 'camera' && cameraOff,
+    });
+    const timer = window.setInterval(() => {
+      void updateLiveSessionHeartbeat(activeLiveId, activePeers.length);
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [
+    activeLiveId,
+    activePeers.length,
+    cameraOff,
+    currentLocalMediaMode,
+    isHost,
+    micMuted,
+    phase,
+    sourceMode,
+  ]);
+
+  // OUTGOING BROADCASTER MESH: Whenever I am broadcasting (Host OR on-stage Co-host),
+  // maintain 1-way WebRTC offers to EVERY other participant in the room.
+  useEffect(() => {
+    if (!activeLiveId || !amIBroadcasting || !myPeerIdState) {
+      return;
+    }
+
+    const targets: Array<{ uid: string; peerId: string }> = [];
+    for (const peer of activePeers) {
+      if (peer.viewerId !== currentMember.uid) {
+        targets.push({ uid: peer.viewerId, peerId: peer.id });
+      }
+    }
+    if (!isHost && liveData?.hostId && liveData.hostId !== currentMember.uid) {
+      targets.push({ uid: liveData.hostId, peerId: 'host' });
+    }
+
+    const activeStreamIds = new Set<string>();
+    const stream = localStreamRef.current;
+
+    for (const target of targets) {
+      const streamId = buildLiveStreamId(currentMember.uid, target.peerId);
+      activeStreamIds.add(streamId);
+
+      if (!senderPcsRef.current.has(streamId)) {
+        const pc = new RTCPeerConnection(RTC_CONFIG);
+
+        const videoTrack = stream?.getVideoTracks()[0] || null;
+        const audioTrack = stream?.getAudioTracks()[0] || null;
+
+        if (videoTrack && stream) {
+          const sender = pc.addTrack(videoTrack, stream);
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate =
+              sourceModeRef.current === 'screen' ? 2_800_000 : 1_200_000;
+            void sender.setParameters(params).catch(() => {});
+          } catch {
+            // Ignore bitrate tuning
+          }
+        } else {
+          pc.addTransceiver('video', { direction: 'sendonly' });
+        }
+
+        if (audioTrack && stream) {
+          pc.addTrack(audioTrack, stream);
+        } else {
+          pc.addTransceiver('audio', { direction: 'sendonly' });
+        }
+
+        const entry = {
+          pc,
+          answerApplied: false,
+          pendingIce: [] as RTCIceCandidateInit[],
+          addedIceIds: new Set<string>(),
+          unsubIce: undefined as (() => void) | undefined,
+        };
+        senderPcsRef.current.set(streamId, entry);
+
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            void addLiveStreamIceCandidate({
+              liveId: activeLiveId,
+              streamId,
+              role: 'sender',
+              senderId: currentMember.uid,
+              candidateJson: JSON.stringify(event.candidate.toJSON()),
+            });
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+            entry.unsubIce?.();
+            pc.close();
+            senderPcsRef.current.delete(streamId);
+          }
+        };
+
+        entry.unsubIce = onSnapshot(
+          collection(db, 'lives', activeLiveId, 'streams', streamId, 'receiverCandidates'),
+          async (iceSnap) => {
+            for (const d of iceSnap.docs) {
+              if (entry.addedIceIds.has(d.id)) continue;
+              entry.addedIceIds.add(d.id);
+              const raw = d.data() as { candidate: string };
+              try {
+                const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
+                if (pc.remoteDescription) {
+                  await pc.addIceCandidate(new RTCIceCandidate(parsed));
+                } else {
+                  entry.pendingIce.push(parsed);
+                }
+              } catch {
+                // Ignore malformed ICE
+              }
+            }
+          },
+        );
+
+        void (async () => {
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await upsertLiveStreamOffer({
+              liveId: activeLiveId,
+              streamId,
+              sender: currentMember,
+              senderPeerId: myPeerIdState,
+              receiverId: target.uid,
+              receiverPeerId: target.peerId,
+              offerSdp: JSON.stringify(offer),
+            });
+          } catch {
+            // Ignore transient offer failure
+          }
+        })();
+      }
+    }
+
+    // Close & clean up streams for peers that left
+    senderPcsRef.current.forEach((entry, sid) => {
+      if (!activeStreamIds.has(sid)) {
+        entry.unsubIce?.();
+        entry.pc.close();
+        senderPcsRef.current.delete(sid);
+        void deleteLiveStream(activeLiveId, sid);
+      }
+    });
+  }, [
+    activeLiveId,
+    activePeers,
+    amIBroadcasting,
+    currentMember,
+    isHost,
+    liveData?.hostId,
+    myPeerIdState,
+    phase,
+  ]);
+
+  // UNIFIED SIGNALING LISTENER (`/lives/{liveId}/streams`):
+  // Handles BOTH answers to our outgoing offers AND incoming offers from Host & Co-hosts!
+  useEffect(() => {
+    if (!activeLiveId || !myPeerIdState || phase === 'ended') return;
+
+    const unsubStreams = onSnapshot(
+      query(
+        collection(db, 'lives', activeLiveId, 'streams'),
+        where('participants', 'array-contains', currentMember.uid),
+        limit(80),
+      ),
+      (snap) => {
+        const activeIncomingIds = new Set<string>();
+
+        for (const d of snap.docs) {
+          const link = d.data() as LiveStreamLink;
+
+          // 1. Outgoing stream: apply receiver's answerSdp
+          if (link.senderId === currentMember.uid && link.senderPeerId === myPeerIdState) {
+            const senderEntry = senderPcsRef.current.get(link.id);
+            if (senderEntry && link.answerSdp && !senderEntry.answerApplied) {
+              senderEntry.answerApplied = true;
+              void (async () => {
+                try {
+                  const answerDesc = JSON.parse(link.answerSdp) as RTCSessionDescriptionInit;
+                  await senderEntry.pc.setRemoteDescription(
+                    new RTCSessionDescription(answerDesc),
+                  );
+                  for (const ice of senderEntry.pendingIce) {
+                    await senderEntry.pc.addIceCandidate(new RTCIceCandidate(ice));
+                  }
+                  senderEntry.pendingIce = [];
+                } catch {
+                  // Ignore SDP race
+                }
+              })();
+            }
+            continue;
+          }
+
+          // 2. Incoming stream addressed to my exact peer session
+          if (link.receiverId === currentMember.uid && link.receiverPeerId === myPeerIdState) {
+            activeIncomingIds.add(link.id);
+
+            let recvEntry = receiverPcsRef.current.get(link.id);
+            if (!recvEntry) {
+              const pc = new RTCPeerConnection(RTC_CONFIG);
+              const remoteStream = new MediaStream();
+
+              const createdEntry = {
+                pc,
+                senderId: link.senderId,
+                offerApplied: false,
+                pendingIce: [] as RTCIceCandidateInit[],
+                addedIceIds: new Set<string>(),
+                unsubIce: undefined as (() => void) | undefined,
+              };
+              receiverPcsRef.current.set(link.id, createdEntry);
+              recvEntry = createdEntry;
+
+              pc.ontrack = (event) => {
+                const tracks = event.streams[0]?.getTracks() || [event.track];
+                tracks.forEach((t) => {
+                  if (!remoteStream.getTracks().some((ex) => ex.id === t.id)) {
+                    remoteStream.addTrack(t);
+                  }
+                });
+                setRemoteStreams((prev) => {
+                  const next = new Map(prev);
+                  next.set(link.senderId, {
+                    stream: remoteStream,
+                    senderId: link.senderId,
+                    senderPeerId: link.senderPeerId,
+                    senderUsername: link.senderUsername,
+                    senderPhotoURL: link.senderPhotoURL,
+                  });
+                  return next;
+                });
+                if (!isHost) {
+                  setPhase((p) => (p === 'connecting' ? 'live' : p));
+                }
+              };
+
+              pc.onconnectionstatechange = () => {
+                if (pc.connectionState === 'connected' && !isHost) {
+                  setPhase((p) => (p === 'connecting' ? 'live' : p));
+                }
+              };
+
+              pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                  void addLiveStreamIceCandidate({
+                    liveId: activeLiveId,
+                    streamId: link.id,
+                    role: 'receiver',
+                    senderId: currentMember.uid,
+                    candidateJson: JSON.stringify(event.candidate.toJSON()),
+                  });
+                }
+              };
+
+              createdEntry.unsubIce = onSnapshot(
+                collection(db, 'lives', activeLiveId, 'streams', link.id, 'senderCandidates'),
+                async (iceSnap) => {
+                  for (const candDoc of iceSnap.docs) {
+                    if (createdEntry.addedIceIds.has(candDoc.id)) continue;
+                    createdEntry.addedIceIds.add(candDoc.id);
+                    const raw = candDoc.data() as { candidate: string };
+                    try {
+                      const parsed = JSON.parse(raw.candidate) as RTCIceCandidateInit;
+                      if (pc.remoteDescription) {
+                        await pc.addIceCandidate(new RTCIceCandidate(parsed));
+                      } else {
+                        createdEntry.pendingIce.push(parsed);
+                      }
+                    } catch {
+                      // Ignore malformed ICE
+                    }
+                  }
+                },
+              );
+            }
+
+            if (link.offerSdp && !recvEntry.offerApplied) {
+              recvEntry.offerApplied = true;
+              const targetEntry = recvEntry;
+              void (async () => {
+                try {
+                  const offerDesc = JSON.parse(link.offerSdp) as RTCSessionDescriptionInit;
+                  await targetEntry.pc.setRemoteDescription(
+                    new RTCSessionDescription(offerDesc),
+                  );
+                  for (const ice of targetEntry.pendingIce) {
+                    await targetEntry.pc.addIceCandidate(new RTCIceCandidate(ice));
+                  }
+                  targetEntry.pendingIce = [];
+                  const answer = await targetEntry.pc.createAnswer();
+                  await targetEntry.pc.setLocalDescription(answer);
+                  await setLiveStreamAnswer({
+                    liveId: activeLiveId,
+                    streamId: link.id,
+                    answerSdp: JSON.stringify(answer),
+                  });
+                  if (!isHost) {
+                    setPhase((p) => (p === 'connecting' ? 'live' : p));
+                  }
+                } catch {
+                  // Ignore SDP error
+                }
+              })();
+            }
+          }
+        }
+
+        // Remove stale incoming connections whose stream doc was deleted (e.g. guest stepped down)
+        receiverPcsRef.current.forEach((entry, sid) => {
+          if (!activeIncomingIds.has(sid)) {
+            entry.unsubIce?.();
+            entry.pc.close();
+            receiverPcsRef.current.delete(sid);
+            setRemoteStreams((prev) => {
+              if (!prev.has(entry.senderId)) return prev;
+              const next = new Map(prev);
+              next.delete(entry.senderId);
+              return next;
+            });
+          }
+        });
+      },
+    );
+
+    return () => unsubStreams();
+  }, [activeLiveId, currentMember.uid, isHost, myPeerIdState, phase]);
 
   // Global unmount cleanup
   useEffect(() => {
     const handleUnload = () => {
       if (isHost && activeLiveIdRef.current) {
         void endLiveSession(activeLiveIdRef.current);
-      } else if (activeLiveIdRef.current && viewerPeerIdRef.current) {
+      } else if (
+        activeLiveIdRef.current &&
+        viewerPeerIdRef.current &&
+        viewerPeerIdRef.current !== 'host'
+      ) {
         void leaveLivePeer(activeLiveIdRef.current, viewerPeerIdRef.current);
       }
     };
@@ -1088,8 +1521,7 @@ export function LiveRoomModal({
   const handleGoLive = async () => {
     if (startingLive) return;
     if (!localStreamRef.current) {
-      const stream = await acquireHostCamera(facingMode);
-      if (!stream) return;
+      await acquireStageCamera(facingMode);
     }
 
     setStartingLive(true);
@@ -1098,6 +1530,9 @@ export function LiveRoomModal({
       const liveId = await createLiveSession({
         host: currentMember,
         title: titleInput,
+        hostMediaMode: currentLocalMediaMode,
+        hostMicMuted: micMuted,
+        hostCameraOff: sourceMode === 'camera' && cameraOff,
       });
       activeLiveIdRef.current = liveId;
       setActiveLiveId(liveId);
@@ -1116,7 +1551,7 @@ export function LiveRoomModal({
       const msg = err instanceof Error ? err.message : 'No se pudo iniciar el directo.';
       if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
         setErrorMsg(
-          'Falta publicar las reglas en Firebase Console (Firestore → Reglas) con el contenido nuevo de firestore.rules.',
+          'Falta publicar las reglas nuevas de firestore.rules en Firebase Console (Firestore → Reglas).',
         );
       } else {
         setErrorMsg(msg);
@@ -1156,7 +1591,7 @@ export function LiveRoomModal({
       }
       return;
     }
-    await acquireHostCamera(next);
+    await acquireStageCamera(next);
   };
 
   const toggleMic = () => {
@@ -1170,6 +1605,7 @@ export function LiveRoomModal({
         t.enabled = !next;
       });
     }
+    syncMyMediaState(currentLocalMediaMode, next, sourceMode === 'camera' && cameraOff);
   };
 
   const toggleCamera = () => {
@@ -1182,18 +1618,130 @@ export function LiveRoomModal({
     localStreamRef.current?.getVideoTracks().forEach((t) => {
       t.enabled = !next;
     });
+    syncMyMediaState(next ? 'audio' : 'camera', micMuted, next);
+  };
+
+  // Stage actions: Viewer request / Guest join / Step down / Host accept & kick
+  const handleRequestToJoinStage = async () => {
+    if (!activeLiveId || !myPeerIdState || isHost) return;
+    if (myPeer?.stageStatus === 'requested') {
+      await updateLivePeerStage({
+        liveId: activeLiveId,
+        peerId: myPeerIdState,
+        stageStatus: 'viewer',
+      });
+      return;
+    }
+    await updateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: myPeerIdState,
+      stageStatus: 'requested',
+    });
+    void sendLiveComment({
+      liveId: activeLiveId,
+      author: currentMember,
+      text: 'pidió subir al directo 🙋',
+      kind: 'system',
+    });
+  };
+
+  const handleAcceptInviteToStage = async (audioOnly = false) => {
+    if (!activeLiveId || !myPeerIdState) return;
+    stageAcquireLockRef.current = true;
+    try {
+      await acquireStageCamera(facingModeRef.current, audioOnly);
+      await updateLivePeerStage({
+        liveId: activeLiveId,
+        peerId: myPeerIdState,
+        stageStatus: 'on_stage',
+        mediaMode: audioOnly ? 'audio' : 'camera',
+        micMuted: false,
+        cameraOff: audioOnly,
+      });
+      void sendLiveComment({
+        liveId: activeLiveId,
+        author: currentMember,
+        text: 'subió al directo 🎥',
+        kind: 'system',
+      });
+    } finally {
+      stageAcquireLockRef.current = false;
+    }
+  };
+
+  const handleDeclineInviteToStage = async () => {
+    if (!activeLiveId || !myPeerIdState) return;
+    await updateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: myPeerIdState,
+      stageStatus: 'viewer',
+    });
+  };
+
+  const handleLeaveStageToViewer = async () => {
+    if (!activeLiveId || !myPeerIdState || isHost) return;
+    stopOutgoingSenderPcs();
+    stopLocalMediaOnly();
+    await updateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: myPeerIdState,
+      stageStatus: 'viewer',
+      mediaMode: 'camera',
+      micMuted: false,
+      cameraOff: false,
+    });
+    void sendLiveComment({
+      liveId: activeLiveId,
+      author: currentMember,
+      text: 'bajó del escenario',
+      kind: 'system',
+    });
+  };
+
+  const handleHostAcceptPeer = async (peer: LivePeer) => {
+    if (!activeLiveId || !isHost) return;
+    if (onStageGuests.length >= MAX_STAGE_GUESTS) {
+      setErrorMsg(`Máximo ${MAX_STAGE_GUESTS} invitados simultáneos en el directo.`);
+      return;
+    }
+    await hostUpdateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: peer.id,
+      stageStatus: 'on_stage',
+    });
+    void sendLiveComment({
+      liveId: activeLiveId,
+      author: currentMember,
+      text: `subió a @${peer.viewerUsername} al directo 🎥`,
+      kind: 'system',
+    });
+  };
+
+  const handleHostInvitePeer = async (peer: LivePeer) => {
+    if (!activeLiveId || !isHost) return;
+    if (onStageGuests.length >= MAX_STAGE_GUESTS) {
+      setErrorMsg(`Máximo ${MAX_STAGE_GUESTS} invitados simultáneos en el directo.`);
+      return;
+    }
+    await hostUpdateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: peer.id,
+      stageStatus: 'invited',
+    });
+  };
+
+  const handleHostRemoveFromStage = async (peer: LivePeer) => {
+    if (!activeLiveId || !isHost) return;
+    await hostUpdateLivePeerStage({
+      liveId: activeLiveId,
+      peerId: peer.id,
+      stageStatus: 'viewer',
+    });
   };
 
   const toggleViewerAudio = () => {
-    const next = !viewerAudioMuted;
-    setViewerAudioMuted(next);
-    if (viewerVideoRef.current) {
-      viewerVideoRef.current.muted = next;
-      if (!next) {
-        void viewerVideoRef.current.play().catch(() => {});
-        setAutoplayBlocked(false);
-      }
-    }
+    setViewerAudioMuted((prev) => !prev);
+    setAutoplayBlocked(false);
   };
 
   const toggleFullscreen = async () => {
@@ -1229,20 +1777,104 @@ export function LiveRoomModal({
     });
   };
 
-  const handleViewerVideoResize = () => {
-    const el = viewerVideoRef.current;
-    if (!el || !el.videoWidth || !el.videoHeight) return;
-    const landscape = el.videoWidth > el.videoHeight;
-    setIsLandscapeStream(landscape);
-    if (landscape) {
-      setFitContain(true);
-    }
-  };
+  const handleAutoplayBlocked = useCallback(() => {
+    setViewerAudioMuted(true);
+    setAutoplayBlocked(true);
+  }, []);
 
   const hostUsername = liveData?.hostUsername || currentMember.username;
   const hostPhotoURL = liveData?.hostPhotoURL || currentMember.photoURL;
+  const hostUid = liveData?.hostId || currentMember.uid;
   const displayTitle = liveData?.title || titleInput;
-  const widescreenMode = isLandscapeStream || sourceMode === 'screen';
+
+  // Assemble all visible stage tiles (Host + all accepted on_stage guests)
+  const stageTiles: StageTile[] = useMemo(() => {
+    const tiles: StageTile[] = [
+      {
+        uid: hostUid,
+        peerId: 'host',
+        username: hostUsername,
+        photoURL: hostPhotoURL,
+        isHostTile: true,
+        isSelf: isHost,
+        stream: isHost ? localPreviewStream : remoteStreams.get(hostUid)?.stream || null,
+        mediaMode: isHost
+          ? sourceMode === 'screen'
+            ? 'screen'
+            : cameraOff
+            ? 'audio'
+            : 'camera'
+          : liveData?.hostMediaMode || 'camera',
+        micMuted: isHost ? micMuted : Boolean(liveData?.hostMicMuted),
+        cameraOff: isHost
+          ? sourceMode === 'camera' && cameraOff
+          : Boolean(liveData?.hostCameraOff),
+      },
+    ];
+
+    for (const guest of onStageGuests) {
+      const isSelfGuest = !isHost && guest.viewerId === currentMember.uid;
+      tiles.push({
+        uid: guest.viewerId,
+        peerId: guest.id,
+        username: guest.viewerUsername,
+        photoURL: guest.viewerPhotoURL,
+        isHostTile: false,
+        isSelf: isSelfGuest,
+        stream: isSelfGuest
+          ? localPreviewStream
+          : remoteStreams.get(guest.viewerId)?.stream || null,
+        mediaMode: isSelfGuest
+          ? sourceMode === 'screen'
+            ? 'screen'
+            : cameraOff
+            ? 'audio'
+            : 'camera'
+          : guest.mediaMode || 'camera',
+        micMuted: isSelfGuest ? micMuted : Boolean(guest.micMuted),
+        cameraOff: isSelfGuest
+          ? sourceMode === 'camera' && cameraOff
+          : Boolean(guest.cameraOff),
+      });
+    }
+    return tiles;
+  }, [
+    cameraOff,
+    currentMember.uid,
+    hostPhotoURL,
+    hostUid,
+    hostUsername,
+    isHost,
+    liveData?.hostCameraOff,
+    liveData?.hostMediaMode,
+    liveData?.hostMicMuted,
+    localPreviewStream,
+    micMuted,
+    onStageGuests,
+    remoteStreams,
+    sourceMode,
+  ]);
+
+  const anyScreenSharing = stageTiles.some((t) => t.mediaMode === 'screen');
+  const activeSpotlightUid =
+    stageTiles.length > 1
+      ? pinnedUid && stageTiles.some((t) => t.uid === pinnedUid)
+        ? pinnedUid
+        : stageTiles.find((t) => t.mediaMode === 'screen')?.uid || null
+      : null;
+
+  const spotlightTile = activeSpotlightUid
+    ? stageTiles.find((t) => t.uid === activeSpotlightUid) || null
+    : null;
+  const stripTiles = spotlightTile
+    ? stageTiles.filter((t) => t.uid !== spotlightTile.uid)
+    : [];
+
+  const widescreenMode =
+    anyScreenSharing ||
+    sourceMode === 'screen' ||
+    stageTiles.length >= 2 ||
+    Boolean(spotlightTile);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center sm:p-4">
@@ -1252,46 +1884,101 @@ export function LiveRoomModal({
           isFullscreen
             ? 'max-w-none max-h-none rounded-none border-0'
             : widescreenMode
-            ? 'sm:max-w-5xl sm:h-[85vh]'
+            ? 'sm:max-w-5xl sm:h-[88vh]'
             : 'sm:max-w-[440px] sm:max-h-[820px]'
         }`}
       >
-        {/* Video Layer */}
-        {isHost ? (
-          <video
-            ref={hostVideoRef}
-            autoPlay
-            muted
-            playsInline
-            className={`absolute inset-0 w-full h-full ${
-              sourceMode === 'screen' || fitContain ? 'object-contain bg-black' : 'object-cover'
-            } ${
-              sourceMode === 'camera' && facingMode === 'user' ? 'scale-x-[-1]' : ''
-            } ${cameraOff && sourceMode === 'camera' ? 'opacity-0' : 'opacity-100'}`}
-          />
-        ) : (
-          <video
-            ref={viewerVideoRef}
-            autoPlay
-            muted={viewerAudioMuted}
-            playsInline
-            onLoadedMetadata={handleViewerVideoResize}
-            onResize={handleViewerVideoResize}
-            className={`absolute inset-0 w-full h-full ${
-              fitContain || isLandscapeStream ? 'object-contain bg-black' : 'object-cover'
-            }`}
-          />
-        )}
+        {/* Multi-Guest / Single Video Stage Layer */}
+        <div className="absolute inset-0 bg-black flex flex-col">
+          {stageTiles.length === 1 ? (
+            <StageTileVideo
+              tile={stageTiles[0]}
+              facingMode={facingMode}
+              viewerAudioMuted={viewerAudioMuted}
+              fitContain={fitContain}
+              isMultiStage={false}
+              isPinned={false}
+              canKick={false}
+              onTogglePin={() => {}}
+              onKickGuest={() => {}}
+              onAutoplayBlocked={handleAutoplayBlocked}
+            />
+          ) : spotlightTile ? (
+            <div className="w-full h-full flex flex-col gap-2 p-2 pt-14 pb-36 sm:pb-32">
+              <div className="flex-1 min-h-0">
+                <StageTileVideo
+                  tile={spotlightTile}
+                  facingMode={facingMode}
+                  viewerAudioMuted={viewerAudioMuted}
+                  fitContain={true}
+                  isMultiStage={true}
+                  isPinned={true}
+                  canKick={isHost && !spotlightTile.isHostTile}
+                  onTogglePin={() => setPinnedUid(null)}
+                  onKickGuest={() => {
+                    const g = onStageGuests.find((p) => p.viewerId === spotlightTile.uid);
+                    if (g) void handleHostRemoveFromStage(g);
+                  }}
+                  onAutoplayBlocked={handleAutoplayBlocked}
+                />
+              </div>
+              <div className="h-28 sm:h-36 flex items-stretch gap-2 overflow-x-auto no-scrollbar shrink-0">
+                {stripTiles.map((tile) => (
+                  <div key={tile.uid} className="w-36 sm:w-48 h-full shrink-0">
+                    <StageTileVideo
+                      tile={tile}
+                      facingMode={facingMode}
+                      viewerAudioMuted={viewerAudioMuted}
+                      fitContain={fitContain}
+                      isMultiStage={true}
+                      isPinned={false}
+                      canKick={isHost && !tile.isHostTile}
+                      onTogglePin={() => setPinnedUid(tile.uid)}
+                      onKickGuest={() => {
+                        const g = onStageGuests.find((p) => p.viewerId === tile.uid);
+                        if (g) void handleHostRemoveFromStage(g);
+                      }}
+                      onAutoplayBlocked={handleAutoplayBlocked}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div
+              className={`w-full h-full grid gap-2 p-2 pt-14 pb-36 sm:pb-32 ${
+                stageTiles.length === 2
+                  ? 'grid-cols-1 sm:grid-cols-2'
+                  : stageTiles.length <= 4
+                  ? 'grid-cols-2'
+                  : 'grid-cols-2 sm:grid-cols-3'
+              }`}
+            >
+              {stageTiles.map((tile) => (
+                <div key={tile.uid} className="min-h-0 h-full">
+                  <StageTileVideo
+                    tile={tile}
+                    facingMode={facingMode}
+                    viewerAudioMuted={viewerAudioMuted}
+                    fitContain={fitContain}
+                    isMultiStage={true}
+                    isPinned={false}
+                    canKick={isHost && !tile.isHostTile}
+                    onTogglePin={() => setPinnedUid(tile.uid)}
+                    onKickGuest={() => {
+                      const g = onStageGuests.find((p) => p.viewerId === tile.uid);
+                      if (g) void handleHostRemoveFromStage(g);
+                    }}
+                    onAutoplayBlocked={handleAutoplayBlocked}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
-        {/* Camera Off / Connecting / Ended Fallback Layer */}
-        {cameraOff && isHost && sourceMode === 'camera' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#121212] gap-3">
-            <Avatar src={hostPhotoURL} username={hostUsername} size="xl" />
-            <p className="text-xs text-[#A8A8A8]">Cámara apagada (solo audio)</p>
-          </div>
-        )}
-
-        {!isHost && phase === 'connecting' && (
+        {/* Connecting overlay for initial viewer join */}
+        {!isHost && phase === 'connecting' && remoteStreams.size === 0 && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 gap-4 p-6 text-center z-10">
             <div className="relative">
               <span className="absolute -inset-3 rounded-full border-2 border-[#FF3040] animate-ping" />
@@ -1308,6 +1995,7 @@ export function LiveRoomModal({
           </div>
         )}
 
+        {/* Ended overlay */}
         {phase === 'ended' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 gap-4 p-6 text-center z-30">
             <Avatar src={hostPhotoURL} username={hostUsername} size="xl" />
@@ -1327,36 +2015,69 @@ export function LiveRoomModal({
           </div>
         )}
 
-        {/* Tap to Unmute Overlay if browser blocked unmuted autoplay */}
+        {/* Viewer invited-to-stage prompt */}
+        {!isHost && phase === 'live' && myPeer?.stageStatus === 'invited' && (
+          <div className="relative z-30 mx-auto mt-16 p-4 rounded-2xl bg-[#161616]/95 border border-[#0095F6] shadow-2xl max-w-sm w-[92%] space-y-3 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Avatar src={hostPhotoURL} username={hostUsername} size="md" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white">
+                  @{hostUsername} te invita al directo
+                </p>
+                <p className="text-xs text-[#A8A8A8]">
+                  Puedes salir con tu cámara, micro o compartir tu pantalla.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAcceptInviteToStage(false)}
+                className="flex-1 px-3 py-2 rounded-xl bg-[#0095F6] hover:bg-[#1877F2] text-xs font-bold text-white cursor-pointer"
+              >
+                Subir con cámara
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAcceptInviteToStage(true)}
+                className="px-3 py-2 rounded-xl bg-[#262626] hover:bg-[#363636] text-xs font-semibold text-white cursor-pointer"
+              >
+                Solo audio / pantalla
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeclineInviteToStage()}
+                className="px-3 py-2 rounded-xl bg-transparent border border-[#363636] text-xs text-[#A8A8A8] hover:text-white cursor-pointer"
+              >
+                No
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Tap to Unmute Overlay */}
         {!isHost && autoplayBlocked && phase === 'live' && (
           <button
             type="button"
-            onClick={() => {
-              if (viewerVideoRef.current) {
-                viewerVideoRef.current.muted = false;
-                setViewerAudioMuted(false);
-                void viewerVideoRef.current.play().catch(() => {});
-              }
-              setAutoplayBlocked(false);
-            }}
-            className="absolute top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/75 border border-white/25 text-xs font-semibold text-white flex items-center gap-2 backdrop-blur-md cursor-pointer"
+            onClick={toggleViewerAudio}
+            className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/75 border border-white/25 text-xs font-semibold text-white flex items-center gap-2 backdrop-blur-md cursor-pointer"
           >
             <Volume2 className="w-4 h-4 text-[#0095F6]" />
             Pulsa aquí para activar sonido
           </button>
         )}
 
-        {/* Top & Bottom Gradients */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 via-black/30 to-transparent z-10" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/90 via-black/45 to-transparent z-10" />
+        {/* Top & Bottom Scrim Gradients */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/80 via-black/35 to-transparent z-10" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/45 to-transparent z-10" />
 
         {/* Top Header */}
-        <div className="relative z-20 p-3.5 flex items-start justify-between gap-2">
+        <div className="relative z-20 p-3 flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => {
-                if (phase !== 'live') onOpenProfile(liveData?.hostId || currentMember.uid);
+                if (phase !== 'live') onOpenProfile(hostUid);
               }}
               className="flex items-center gap-2 min-w-0 cursor-pointer"
             >
@@ -1364,9 +2085,15 @@ export function LiveRoomModal({
               <div className="text-left min-w-0">
                 <p className="text-xs font-bold text-white truncate drop-shadow">
                   @{hostUsername}
+                  {onStageGuests.length > 0 && (
+                    <span className="text-white/75 font-normal">
+                      {' '}
+                      +{onStageGuests.length} en directo
+                    </span>
+                  )}
                 </p>
                 {displayTitle && phase === 'live' && (
-                  <p className="text-[11px] text-white/85 truncate max-w-[180px] sm:max-w-xs drop-shadow">
+                  <p className="text-[11px] text-white/85 truncate max-w-[160px] sm:max-w-xs drop-shadow">
                     {displayTitle}
                   </p>
                 )}
@@ -1385,13 +2112,27 @@ export function LiveRoomModal({
                 <button
                   type="button"
                   onClick={() => setShowViewersModal((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/60 border border-white/15 text-[11px] font-semibold text-white backdrop-blur-sm cursor-pointer"
-                  title="Ver espectadores conectados"
+                  className="relative inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/15 text-[11px] font-semibold text-white backdrop-blur-sm cursor-pointer"
+                  title="Ver espectadores e invitados"
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span className="tabular-nums">{uniqueViewers.length}</span>
+                  <Users className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">{activePeers.length}</span>
+                  {isHost && stageRequests.length > 0 && (
+                    <span className="w-2 h-2 rounded-full bg-[#22C55E] animate-ping" />
+                  )}
                 </button>
               </>
+            )}
+
+            {stageTiles.length > 1 && spotlightTile && (
+              <button
+                type="button"
+                onClick={() => setPinnedUid(null)}
+                className="p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white cursor-pointer"
+                title="Vista cuadrícula"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
             )}
 
             <button
@@ -1429,13 +2170,50 @@ export function LiveRoomModal({
           </div>
         </div>
 
-        {/* Viewers Popover */}
+        {/* Host Instant Stage Join Requests Banner */}
+        {isHost && phase === 'live' && stageRequests.length > 0 && (
+          <div className="relative z-30 mx-3.5 mt-1 space-y-1.5 max-w-sm">
+            {stageRequests.map((req) => (
+              <div
+                key={req.id}
+                className="px-3 py-2 rounded-xl bg-black/85 border border-[#22C55E]/50 backdrop-blur-md flex items-center justify-between gap-2 shadow-lg"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Avatar src={req.viewerPhotoURL} username={req.viewerUsername} size="xs" />
+                  <p className="text-xs text-white truncate">
+                    <strong>@{req.viewerUsername}</strong> quiere subir
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleHostAcceptPeer(req)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[11px] font-bold text-white cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Subir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleHostRemoveFromStage(req)}
+                    className="p-1 rounded-lg bg-[#262626] hover:bg-[#363636] text-[#A8A8A8] hover:text-white cursor-pointer"
+                    aria-label="Rechazar"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Viewers & Multi-Guest Stage Manager Popover */}
         {showViewersModal && (
-          <div className="relative z-30 mx-3.5 mt-1 p-3 rounded-xl bg-black/85 border border-[#262626] backdrop-blur-md space-y-2 max-h-48 overflow-y-auto max-w-xs">
+          <div className="relative z-30 mx-3.5 mt-1 p-3.5 rounded-xl bg-black/90 border border-[#262626] backdrop-blur-md space-y-3 max-h-72 overflow-y-auto max-w-xs shadow-2xl">
             <div className="flex items-center justify-between text-xs font-semibold text-white">
               <span className="flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[#0095F6]" />
-                Viendo ahora ({uniqueViewers.length})
+                Personas en el directo ({activePeers.length})
               </span>
               <button
                 type="button"
@@ -1445,20 +2223,75 @@ export function LiveRoomModal({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            {uniqueViewers.length === 0 ? (
-              <p className="text-[11px] text-[#A8A8A8]">
-                Esperando a que entren tus amigos...
-              </p>
-            ) : (
+
+            {onStageGuests.length > 0 && (
               <div className="space-y-1.5">
-                {uniqueViewers.map((v) => (
-                  <div key={v.id} className="flex items-center gap-2">
-                    <Avatar src={v.viewerPhotoURL} username={v.viewerUsername} size="xs" />
-                    <span className="text-xs text-white">@{v.viewerUsername}</span>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#22C55E]">
+                  En directo contigo ({onStageGuests.length}/{MAX_STAGE_GUESTS})
+                </p>
+                {onStageGuests.map((g) => (
+                  <div key={g.id} className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar src={g.viewerPhotoURL} username={g.viewerUsername} size="xs" />
+                      <span className="text-xs text-white truncate">@{g.viewerUsername}</span>
+                    </div>
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() => void handleHostRemoveFromStage(g)}
+                        className="px-2 py-0.5 rounded bg-[#ED4956]/20 hover:bg-[#ED4956]/40 text-[10px] font-semibold text-[#ED4956] cursor-pointer"
+                      >
+                        Bajar
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
             )}
+
+            <div className="space-y-1.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#A8A8A8]">
+                Espectadores ({stageViewersOnly.length})
+              </p>
+              {stageViewersOnly.length === 0 ? (
+                <p className="text-[11px] text-[#737373]">
+                  {onStageGuests.length > 0
+                    ? 'Todos los conectados están ya en directo.'
+                    : 'Esperando a que entren tus amigos...'}
+                </p>
+              ) : (
+                stageViewersOnly.map((v) => (
+                  <div key={v.id} className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar src={v.viewerPhotoURL} username={v.viewerUsername} size="xs" />
+                      <span className="text-xs text-white truncate">@{v.viewerUsername}</span>
+                    </div>
+                    {isHost && (
+                      v.stageStatus === 'requested' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleHostAcceptPeer(v)}
+                          className="px-2 py-0.5 rounded bg-[#22C55E] text-[10px] font-bold text-white cursor-pointer"
+                        >
+                          Aceptar
+                        </button>
+                      ) : v.stageStatus === 'invited' ? (
+                        <span className="text-[10px] text-[#0095F6]">Invitado...</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleHostInvitePeer(v)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0095F6] hover:bg-[#1877F2] text-[10px] font-semibold text-white cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          Subir
+                        </button>
+                      )
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
 
@@ -1602,7 +2435,7 @@ export function LiveRoomModal({
           </div>
         )}
 
-        {/* Live Interactive Overlay (Chat, Controls, Reactions) */}
+        {/* Live Interactive Overlay (Chat, Broadcaster & Viewer Controls, Reactions) */}
         {phase === 'live' && (
           <div className="relative z-20 mt-auto p-3.5 space-y-2.5">
             {errorMsg && (
@@ -1611,7 +2444,7 @@ export function LiveRoomModal({
               </div>
             )}
 
-            {/* Floating Reactions Stage (Bottom Right) */}
+            {/* Floating Reactions Stage */}
             <div className="pointer-events-none absolute right-5 bottom-20 w-16 h-56 overflow-visible">
               {floatingReactions.map((r) => (
                 <span
@@ -1625,7 +2458,7 @@ export function LiveRoomModal({
             </div>
 
             {/* Scrolling Live Comments */}
-            <div className="max-h-44 overflow-y-auto no-scrollbar space-y-1.5 pr-12 max-w-md">
+            <div className="max-h-36 overflow-y-auto no-scrollbar space-y-1.5 pr-12 max-w-md">
               {comments.map((c) => (
                 <div key={c.id} className="flex items-start gap-2 text-xs drop-shadow">
                   <Avatar src={c.authorPhotoURL} username={c.authorUsername} size="xs" />
@@ -1647,10 +2480,10 @@ export function LiveRoomModal({
               <div ref={commentsEndRef} />
             </div>
 
-            {/* Host / Viewer Quick Media Strip */}
+            {/* Controls Strip */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
-                {isHost ? (
+                {amIOnStage ? (
                   <>
                     <button
                       type="button"
@@ -1756,6 +2589,43 @@ export function LiveRoomModal({
                         )}
                       </button>
                     )}
+
+                    {isHost ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowViewersModal((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/60 hover:bg-black/80 text-xs font-semibold text-white border border-white/15 backdrop-blur-md cursor-pointer"
+                        title="Meter amigos al directo"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-[#22C55E]" />
+                        <span>+ Gente</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleLeaveStageToViewer()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#ED4956]/80 hover:bg-[#ED4956] text-xs font-semibold text-white cursor-pointer"
+                        title="Salir del escenario y volver a espectador"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" />
+                        <span>Bajar</span>
+                      </button>
+                    )}
+
+                    {stageTiles.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={toggleViewerAudio}
+                        className="p-2 rounded-full bg-black/60 text-white border border-white/15 backdrop-blur-md cursor-pointer"
+                        title={viewerAudioMuted ? 'Activar audio del directo' : 'Silenciar otros'}
+                      >
+                        {viewerAudioMuted ? (
+                          <VolumeX className="w-4 h-4 text-[#ED4956]" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
                   </>
                 ) : (
                   <>
@@ -1771,6 +2641,26 @@ export function LiveRoomModal({
                         <Volume2 className="w-4 h-4" />
                       )}
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestToJoinStage()}
+                      disabled={!myPeerIdState || onStageGuests.length >= MAX_STAGE_GUESTS}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md cursor-pointer ${
+                        myPeer?.stageStatus === 'requested'
+                          ? 'bg-[#22C55E] text-white'
+                          : 'bg-black/60 hover:bg-black/80 text-white border border-white/15'
+                      }`}
+                      title="Pedir entrar al directo con cámara o pantalla"
+                    >
+                      <Hand className="w-3.5 h-3.5" />
+                      <span>
+                        {myPeer?.stageStatus === 'requested'
+                          ? 'Solicitud enviada'
+                          : 'Pedir subir'}
+                      </span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setFitContain((v) => !v)}

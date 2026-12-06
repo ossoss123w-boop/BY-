@@ -22,6 +22,7 @@ export function MediaRenderer({
 }: MediaRendererProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTapAtRef = useRef(0);
+  const lastDoubleTapFiredAtRef = useRef(0);
   const [muted, setMuted] = useState(true);
   const [playing, setPlaying] = useState(autoPlay);
   const [imgFailed, setImgFailed] = useState(false);
@@ -68,12 +69,20 @@ export function MediaRenderer({
     setMuted(vid.muted);
   };
 
+  const triggerDoubleTap = () => {
+    if (!onDoubleTap) return;
+    const now = Date.now();
+    if (now - lastDoubleTapFiredAtRef.current < 420) return;
+    lastDoubleTapFiredAtRef.current = now;
+    onDoubleTap();
+  };
+
   const handlePointerTap = () => {
     if (!onDoubleTap) return;
     const now = Date.now();
     if (now - lastTapAtRef.current < 320) {
       lastTapAtRef.current = 0;
-      onDoubleTap();
+      triggerDoubleTap();
     } else {
       lastTapAtRef.current = now;
     }
@@ -82,7 +91,7 @@ export function MediaRenderer({
   return (
     <div
       className={`relative w-full ${aspectClass} bg-[#0A0A0A] overflow-hidden select-none flex items-center justify-center`}
-      onDoubleClick={onDoubleTap}
+      onDoubleClick={triggerDoubleTap}
       onTouchEnd={handlePointerTap}
     >
       {!resolvedUrl ? (
