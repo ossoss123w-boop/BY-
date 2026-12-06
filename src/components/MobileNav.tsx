@@ -1,4 +1,4 @@
-import { Compass, Film, Heart, Home, MessageCircle, PlusSquare } from 'lucide-react';
+import { Compass, Film, Heart, Home, MessageCircle, PlusSquare, Radio } from 'lucide-react';
 import type { Member, NavTab } from '../types/social';
 import { Avatar } from './Avatar';
 
@@ -6,17 +6,21 @@ interface MobileNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenCreate: () => void;
+  onOpenLive?: () => void;
   currentMember: Member;
   unreadCount: number;
   unreadMessagesCount: number;
+  activeLivesCount?: number;
 }
 
 export function MobileTopBar({
   activeTab,
   onSelectTab,
   onOpenCreate,
+  onOpenLive,
   unreadCount,
   unreadMessagesCount,
+  activeLivesCount = 0,
 }: Omit<MobileNavProps, 'currentMember'>) {
   return (
     <header className="md:hidden sticky top-0 z-30 h-[52px] bg-black/95 backdrop-blur-md border-b border-[#262626] px-4 flex items-center justify-between">
@@ -28,6 +32,19 @@ export function MobileTopBar({
         By Oussama
       </button>
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenLive && (
+          <button
+            type="button"
+            onClick={onOpenLive}
+            className="relative min-w-[44px] min-h-[44px] flex items-center justify-center text-[#FF3040]"
+            aria-label="Hacer directo"
+          >
+            <Radio className="w-6 h-6" />
+            {activeLivesCount > 0 && (
+              <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#FF3040] animate-ping" />
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenCreate}

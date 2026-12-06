@@ -8,6 +8,7 @@ import {
   Menu,
   MessageCircle,
   PlusSquare,
+  Radio,
   User as UserIcon,
   Users,
 } from 'lucide-react';
@@ -20,22 +21,26 @@ interface LeftSidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenCreate: () => void;
+  onOpenLive: () => void;
   onOpenMembersModal: () => void;
   onSignOut: () => void;
   currentMember: Member;
   unreadCount: number;
   unreadMessagesCount: number;
+  activeLivesCount: number;
 }
 
 export function LeftSidebar({
   activeTab,
   onSelectTab,
   onOpenCreate,
+  onOpenLive,
   onOpenMembersModal,
   onSignOut,
   currentMember,
   unreadCount,
   unreadMessagesCount,
+  activeLivesCount,
 }: LeftSidebarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -109,6 +114,23 @@ export function LeftSidebar({
           >
             <PlusSquare className="w-6 h-6 shrink-0 stroke-[1.9] group-hover:scale-105 transition-transform" />
             <span className="hidden xl:inline text-[15px] whitespace-nowrap">Crear</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLive}
+            className="w-full h-12 px-3 rounded-lg flex items-center gap-4 text-[#F5F5F5] hover:bg-[#121212] transition-colors cursor-pointer group"
+            aria-label="Directo en vivo"
+          >
+            <div className="relative shrink-0">
+              <Radio className="w-6 h-6 text-[#FF3040] stroke-[2.1] group-hover:scale-105 transition-transform" />
+              {activeLivesCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#FF3040] animate-ping" />
+              )}
+            </div>
+            <span className="hidden xl:inline text-[15px] whitespace-nowrap">
+              Directo
+            </span>
           </button>
 
           <button

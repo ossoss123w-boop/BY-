@@ -1,4 +1,4 @@
-import { Film, FileUp, ImagePlus, Link2, MapPin, Sparkles, Upload, X } from 'lucide-react';
+import { Film, FileUp, ImagePlus, Link2, MapPin, Radio, Sparkles, Upload, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
   createPost,
@@ -14,6 +14,7 @@ interface CreateModalProps {
   currentMember: Member;
   onClose: () => void;
   onCreated: (mode: CreateMode) => void;
+  onStartLive?: () => void;
 }
 
 interface LocalPreview {
@@ -36,6 +37,7 @@ export function CreateModal({
   currentMember,
   onClose,
   onCreated,
+  onStartLive,
 }: CreateModalProps) {
   const [mode, setMode] = useState<CreateMode>(initialMode);
   const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
@@ -286,6 +288,19 @@ export function CreateModal({
             >
               Historia
             </button>
+            {onStartLive && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartLive();
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-semibold text-[#FF3040] hover:bg-[#262626] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                Directo
+              </button>
+            )}
           </div>
         </div>
 

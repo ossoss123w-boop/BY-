@@ -7,7 +7,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { Camera, Film, ImagePlus } from 'lucide-react';
+import { Camera, Film, ImagePlus, Radio } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityView } from './components/ActivityView';
 import { AuthGate } from './components/AuthGate';
@@ -18,6 +18,7 @@ import { ExploreView } from './components/ExploreView';
 import { FriendsAdminModal } from './components/FriendsAdminModal';
 import { LeftSidebar } from './components/LeftSidebar';
 import { LikesModal } from './components/LikesModal';
+import { LiveRoomModal } from './components/LiveRoomModal';
 import { MessagesView } from './components/MessagesView';
 import { MobileBottomBar, MobileTopBar } from './components/MobileNav';
 import { PostCard } from './components/PostCard';
@@ -40,6 +41,7 @@ import type {
   CallMode,
   CallSession,
   ChatThread,
+  LiveSession,
   Member,
   NavTab,
   Post,
@@ -60,8 +62,13 @@ function ByOussamaApp() {
   const [savedPostIds, setSavedPostIds] = useState<Set<string>>(new Set());
   const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
+  const [activeLives, setActiveLives] = useState<LiveSession[]>([]);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
+  const [liveModalState, setLiveModalState] = useState<{
+    live: LiveSession | null;
+    startAsHost: boolean;
+  } | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [feedFilter, setFeedFilter] = useState<'for_you' | 'following'>('for_you');
@@ -147,6 +154,7 @@ function ByOussamaApp() {
     let storiesHydrated = false;
     let notifsHydrated = false;
     let chatsHydrated = false;
+    let livesHydrated = false;
     const chatUpdatedAtMap = new Map<string, number>();
 
     const unsubMembers = onSnapshot(
@@ -371,6 +379,49 @@ function ByOussamaApp() {
       },
     );
 
+    const unsubLives = onSnapshot(
+      query(collection(db, 'lives'), where('visibility', '==', 'circle'), limit(30)),
+      (snap) => {
+        const now = Date.now();
+        const liveList = snap.docs
+          .map((d) => d.data() as LiveSession)
+          .filter(
+            (l) =>
+              l.status === 'live' &&
+              now - (l.updatedAt?.toMillis?.() ?? now) < 2 * 60 * 60 * 1000,
+          )
+          .sort(
+            (a, b) =>
+              (b.createdAt?.toMillis?.() ?? now) - (a.createdAt?.toMillis?.() ?? now),
+          );
+
+        if (livesHydrated) {
+          for (const l of liveList) {
+            if (
+              l.hostId !== currentUid &&
+              !seenNotifEventKeysRef.current.has(`live_${l.id}`)
+            ) {
+              seenNotifEventKeysRef.current.add(`live_${l.id}`);
+              void showSystemNotification({
+                title: `🔴 @${l.hostUsername} está en DIRECTO`,
+                body: l.title || 'Toca para ver el directo en tiempo real',
+                tag: `live_${l.id}`,
+              });
+            }
+          }
+        } else {
+          for (const l of liveList) {
+            seenNotifEventKeysRef.current.add(`live_${l.id}`);
+          }
+        }
+        livesHydrated = true;
+        setActiveLives(liveList);
+      },
+      () => {
+        // Non-fatal live listener error
+      },
+    );
+
     return () => {
       unsubMembers();
       unsubPosts();
@@ -380,6 +431,7 @@ function ByOussamaApp() {
       unsubNotifs();
       unsubChats();
       unsubCalls();
+      unsubLives();
     };
   }, [authReady, currentUid]);
 
@@ -515,11 +567,13 @@ function ByOussamaApp() {
           setActiveTab(tab);
         }}
         onOpenCreate={() => setCreateMode('post')}
+        onOpenLive={() => setLiveModalState({ live: null, startAsHost: true })}
         onOpenMembersModal={() => setInviteModalOpen(true)}
         onSignOut={() => void signOut(auth)}
         currentMember={currentMember}
         unreadCount={unreadCount}
         unreadMessagesCount={unreadMessagesCount}
+        activeLivesCount={activeLives.length}
       />
 
       {/* Mobile Top Bar & Bottom Nav */}
@@ -530,8 +584,10 @@ function ByOussamaApp() {
           setActiveTab(tab);
         }}
         onOpenCreate={() => setCreateMode('post')}
+        onOpenLive={() => setLiveModalState({ live: null, startAsHost: true })}
         unreadCount={unreadCount}
         unreadMessagesCount={unreadMessagesCount}
+        activeLivesCount={activeLives.length}
       />
 
       {/* Main Content Area offset for LeftSidebar */}
@@ -542,6 +598,34 @@ function ByOussamaApp() {
             <div className="w-full max-w-[630px] space-y-2">
               <PWAInstallButton />
               <NotificationPermissionBanner uid={currentMember.uid} />
+
+              {/* Live Now Alert Banner */}
+              {activeLives.length > 0 && (
+                <div className="max-w-[540px] mx-auto px-2 md:px-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLiveModalState({ live: activeLives[0], startAsHost: false })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-[#FF3040]/20 via-[#E1306C]/15 to-[#121212] border border-[#FF3040]/40 hover:border-[#FF3040] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FF3040] text-[10px] font-extrabold text-white uppercase shrink-0">
+                        <Radio className="w-3 h-3 animate-pulse" />
+                        EN VIVO
+                      </span>
+                      <span className="text-xs font-semibold text-white truncate">
+                        @{activeLives[0].hostUsername} está transmitiendo ahora
+                        {activeLives[0].title ? ` · ${activeLives[0].title}` : ''}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-[#FF3040] shrink-0">
+                      Ver ahora →
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Top Tabs ("Para ti" | "Siguiendo") */}
               <div className="flex items-center gap-6 px-2 pb-2 border-b border-[#1A1A1A] max-w-[470px] mx-auto">
                 <button
@@ -568,14 +652,17 @@ function ByOussamaApp() {
                 </button>
               </div>
 
-              {/* Stories Row */}
+              {/* Stories & Live Row */}
               <div className="max-w-[540px] mx-auto">
                 <StoriesTray
                   currentMember={currentMember}
                   storyGroups={storyGroups}
+                  activeLives={activeLives}
                   seenStoryIds={seenStoryIds}
                   onOpenStoryGroup={(idx) => setStoryViewerGroupIdx(idx)}
                   onAddStory={() => setCreateMode('story')}
+                  onOpenLive={(live) => setLiveModalState({ live, startAsHost: false })}
+                  onStartLive={() => setLiveModalState({ live: null, startAsHost: true })}
                 />
               </div>
 
@@ -740,6 +827,7 @@ function ByOussamaApp() {
             if (mode === 'reel') setActiveTab('reels');
             if (mode === 'post') setActiveTab('home');
           }}
+          onStartLive={() => setLiveModalState({ live: null, startAsHost: true })}
         />
       )}
 
@@ -796,6 +884,16 @@ function ByOussamaApp() {
             setOutgoingCall(null);
             setIncomingCall(null);
           }}
+        />
+      )}
+
+      {liveModalState && (
+        <LiveRoomModal
+          currentMember={currentMember}
+          liveSession={liveModalState.live}
+          startAsHost={liveModalState.startAsHost}
+          onOpenProfile={openProfile}
+          onClose={() => setLiveModalState(null)}
         />
       )}
     </div>

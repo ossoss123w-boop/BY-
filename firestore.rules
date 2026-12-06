@@ -375,6 +375,68 @@ service cloud.firestore {
         data.candidate is string && data.candidate.size() >= 2 && data.candidate.size() <= 4000;
     }
 
+    function isValidLive(data) {
+      return data.keys().hasAll([
+          'id', 'hostId', 'hostUsername', 'hostPhotoURL', 'title',
+          'status', 'visibility', 'viewerCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'hostId', 'hostUsername', 'hostPhotoURL', 'title',
+          'status', 'visibility', 'viewerCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.hostId is string && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.hostUsername is string && data.hostUsername.size() >= 2 && data.hostUsername.size() <= 30 &&
+        data.hostPhotoURL is string && data.hostPhotoURL.size() <= 500 &&
+        data.title is string && data.title.size() <= 120 &&
+        data.status in ['live', 'ended'] &&
+        data.visibility == 'circle' &&
+        data.viewerCount is int && data.viewerCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLivePeer(data, expectedPeerId) {
+      return data.keys().hasAll([
+          'id', 'viewerId', 'viewerUsername', 'viewerPhotoURL', 'status',
+          'offerSdp', 'answerSdp', 'visibility', 'joinedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'viewerId', 'viewerUsername', 'viewerPhotoURL', 'status',
+          'offerSdp', 'answerSdp', 'visibility', 'joinedAt', 'updatedAt'
+        ]) &&
+        data.id == expectedPeerId &&
+        data.viewerId is string && data.viewerId.size() <= 128 && data.viewerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.viewerUsername is string && data.viewerUsername.size() >= 2 && data.viewerUsername.size() <= 30 &&
+        data.viewerPhotoURL is string && data.viewerPhotoURL.size() <= 500 &&
+        data.status in ['joining', 'watching', 'left'] &&
+        data.offerSdp is string && data.offerSdp.size() <= 30000 &&
+        data.answerSdp is string && data.answerSdp.size() <= 30000 &&
+        data.visibility == 'circle' &&
+        data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveComment(data, expectedLiveId) {
+      return data.keys().hasAll([
+          'id', 'liveId', 'authorId', 'authorUsername', 'authorPhotoURL',
+          'text', 'kind', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'liveId', 'authorId', 'authorUsername', 'authorPhotoURL',
+          'text', 'kind', 'visibility', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.liveId == expectedLiveId &&
+        data.authorId is string && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorUsername is string && data.authorUsername.size() >= 2 && data.authorUsername.size() <= 30 &&
+        data.authorPhotoURL is string && data.authorPhotoURL.size() <= 500 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+        data.kind in ['chat', 'reaction', 'system'] &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp;
+    }
+
     // 1. Invites (optional legacy collection managed by Oussama admin)
     match /invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isAdmin();
@@ -810,6 +872,134 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(callId) && isValidId(candId) && isMember() &&
           (isOwner(existing().senderId) || isAdmin());
+      }
+    }
+
+    // 10. Real-Time Live Broadcasts (WebRTC Multi-Peer + Live Chat & Reactions)
+    match /lives/{liveId} {
+      allow get: if isValidId(liveId) && isMember() && existing().visibility == 'circle';
+      allow list: if isMember() && existing().visibility == 'circle';
+      allow create: if isValidId(liveId) && isMember() &&
+        isValidLive(incoming()) &&
+        incoming().id == liveId &&
+        incoming().hostId == request.auth.uid &&
+        incoming().status == 'live' &&
+        incoming().viewerCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(liveId) && isMember() &&
+        isValidLive(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().hostId == existing().hostId &&
+        incoming().visibility == existing().visibility &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().hostId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'viewerCount', 'updatedAt']);
+      allow delete: if isValidId(liveId) && isMember() &&
+        (isOwner(existing().hostId) || isAdmin());
+
+      match /peers/{peerId} {
+        allow get: if isValidId(liveId) && isValidId(peerId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          existing().visibility == 'circle';
+        allow list: if isValidId(liveId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(liveId) && isValidId(peerId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          isValidLivePeer(incoming(), peerId) &&
+          incoming().viewerId == request.auth.uid &&
+          incoming().status == 'joining' &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(liveId) && isValidId(peerId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          isValidLivePeer(incoming(), peerId) &&
+          incoming().id == existing().id &&
+          incoming().viewerId == existing().viewerId &&
+          incoming().visibility == existing().visibility &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().updatedAt == request.time && (
+            (get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'updatedAt'])) ||
+            (isOwner(existing().viewerId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt']))
+          );
+        allow delete: if isValidId(liveId) && isValidId(peerId) && isMember() && (
+          isOwner(existing().viewerId) ||
+          get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
+
+        match /hostCandidates/{candId} {
+          allow get: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) && (
+              get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+              get(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)).data.viewerId == request.auth.uid
+            );
+          allow list: if isValidId(liveId) && isValidId(peerId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) && (
+              get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+              get(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)).data.viewerId == request.auth.uid
+            );
+          allow create: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) &&
+            get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid &&
+            isValidIceCandidate(incoming()) &&
+            incoming().senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            (isOwner(existing().senderId) || isAdmin());
+        }
+
+        match /viewerCandidates/{candId} {
+          allow get: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) && (
+              get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+              get(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)).data.viewerId == request.auth.uid
+            );
+          allow list: if isValidId(liveId) && isValidId(peerId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) && (
+              get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+              get(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)).data.viewerId == request.auth.uid
+            );
+          allow create: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            exists(/databases/$(database)/documents/lives/$(liveId)) &&
+            exists(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)) &&
+            get(/databases/$(database)/documents/lives/$(liveId)/peers/$(peerId)).data.viewerId == request.auth.uid &&
+            isValidIceCandidate(incoming()) &&
+            incoming().senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(liveId) && isValidId(peerId) && isValidId(candId) && isMember() &&
+            (isOwner(existing().senderId) || isAdmin());
+        }
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(liveId) && isValidId(commentId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          existing().visibility == 'circle';
+        allow list: if isValidId(liveId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(liveId) && isValidId(commentId) && isMember() &&
+          exists(/databases/$(database)/documents/lives/$(liveId)) &&
+          isValidLiveComment(incoming(), liveId) &&
+          incoming().id == commentId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(liveId) && isValidId(commentId) && isMember() && (
+          isOwner(existing().authorId) ||
+          get(/databases/$(database)/documents/lives/$(liveId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
       }
     }
   }

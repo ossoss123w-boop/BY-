@@ -649,6 +649,91 @@
         "candidate": { "type": "string", "maxLength": 4000 }
       },
       "required": ["senderId", "candidate"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Real-time live video broadcast inside the private circle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "hostPhotoURL": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "viewerCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "hostId",
+        "hostUsername",
+        "hostPhotoURL",
+        "title",
+        "status",
+        "visibility",
+        "viewerCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LivePeer": {
+      "title": "LivePeer",
+      "description": "Viewer WebRTC signaling and presence document for a live broadcast",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "viewerPhotoURL": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["joining", "watching", "left"] },
+        "offerSdp": { "type": "string", "maxLength": 30000 },
+        "answerSdp": { "type": "string", "maxLength": 30000 },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "viewerId",
+        "viewerUsername",
+        "viewerPhotoURL",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "visibility",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "LiveComment": {
+      "title": "LiveComment",
+      "description": "Real-time live stream comment or emoji reaction burst",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "liveId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["chat", "reaction", "system"] },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "liveId",
+        "authorId",
+        "authorUsername",
+        "authorPhotoURL",
+        "text",
+        "kind",
+        "visibility",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -735,6 +820,26 @@
     "/calls/{callId}/calleeCandidates/{candId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
       "description": "Callee ICE candidates"
+    },
+    "/lives/{liveId}": {
+      "schema": { "$ref": "#/entities/LiveSession" },
+      "description": "Active and ended live video broadcasts"
+    },
+    "/lives/{liveId}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/LivePeer" },
+      "description": "Viewer WebRTC signaling sessions for a live broadcast"
+    },
+    "/lives/{liveId}/peers/{peerId}/hostCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Host ICE candidates for a viewer peer"
+    },
+    "/lives/{liveId}/peers/{peerId}/viewerCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Viewer ICE candidates for a live peer"
+    },
+    "/lives/{liveId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/LiveComment" },
+      "description": "Real-time live comments and reaction bursts"
     }
   }
 }

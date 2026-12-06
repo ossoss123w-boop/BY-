@@ -56,8 +56,28 @@
   animation: ig-heart-pop 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes live-float-up {
+  0% {
+    transform: translateY(0) scale(0.75);
+    opacity: 0;
+  }
+  15% {
+    transform: translateY(-20px) scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-210px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+.animate-live-float-up {
+  animation: live-float-up 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-ig-heart-pop {
+  .animate-ig-heart-pop,
+  .animate-live-float-up {
     animation: none;
     opacity: 0;
   }

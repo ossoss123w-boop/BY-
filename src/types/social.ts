@@ -19,6 +19,8 @@ export const SCHEMA_LIMITS = {
   previewTextMax: 140,
   chatMessageMax: 2000,
   groupNameMax: 60,
+  liveTitleMax: 120,
+  liveCommentMax: 300,
 } as const;
 
 export type MediaType = 'image' | 'video' | 'audio' | 'file';
@@ -202,6 +204,44 @@ export interface CallSession {
 export interface IceCandidateDoc {
   senderId: string;
   candidate: string;
+}
+
+export interface LiveSession {
+  id: string;
+  hostId: string;
+  hostUsername: string;
+  hostPhotoURL: string;
+  title: string;
+  status: 'live' | 'ended';
+  visibility: 'circle';
+  viewerCount: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface LivePeer {
+  id: string;
+  viewerId: string;
+  viewerUsername: string;
+  viewerPhotoURL: string;
+  status: 'joining' | 'watching' | 'left';
+  offerSdp: string;
+  answerSdp: string;
+  visibility: 'circle';
+  joinedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface LiveComment {
+  id: string;
+  liveId: string;
+  authorId: string;
+  authorUsername: string;
+  authorPhotoURL: string;
+  text: string;
+  kind: 'chat' | 'reaction' | 'system';
+  visibility: 'circle';
+  createdAt: Timestamp;
 }
 
 export type NavTab = 'home' | 'reels' | 'explore' | 'messages' | 'activity' | 'profile';

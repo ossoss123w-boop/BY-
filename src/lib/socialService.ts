@@ -30,6 +30,7 @@ import {
   type ChatMessageKind,
   type ChatThread,
   type Invite,
+  type LiveComment,
   type MediaItem,
   type MediaType,
   type Member,
@@ -1403,4 +1404,175 @@ export async function addCallIceCandidate(params: {
     // Ignore transient ICE candidate error after hangup
   }
 }
+
+// ============================================================
+// Real-Time Live Broadcasts (WebRTC Multi-Peer + Live Chat)
+// ============================================================
+
+export async function createLiveSession(params: {
+  host: Member;
+  title: string;
+}): Promise<string> {
+  const liveId = generateId('live');
+  const cleanTitle = params.title.trim().slice(0, SCHEMA_LIMITS.liveTitleMax);
+  try {
+    await setDoc(doc(db, 'lives', liveId), {
+      id: liveId,
+      hostId: params.host.uid,
+      hostUsername: params.host.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      hostPhotoURL: (params.host.photoURL || '').slice(0, 500),
+      title: cleanTitle,
+      status: 'live',
+      visibility: 'circle',
+      viewerCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    void dispatchBackgroundPush({
+      title: `🔴 @${params.host.username} está en DIRECTO`,
+      body: cleanTitle || 'Pulsa para entrar y ver el directo en tiempo real',
+      tag: `live_${liveId}`,
+    });
+
+    return liveId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `lives/${liveId}`);
+  }
+}
+
+export async function updateLiveSessionHeartbeat(
+  liveId: string,
+  viewerCount: number,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', liveId), {
+      viewerCount: Math.max(0, Math.round(viewerCount)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore non-critical heartbeat error
+  }
+}
+
+export async function endLiveSession(liveId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', liveId), {
+      status: 'ended',
+      viewerCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if already ended or deleted
+  }
+}
+
+export async function joinLiveAsViewer(params: {
+  liveId: string;
+  viewer: Member;
+}): Promise<string> {
+  const peerId = `${params.viewer.uid}_${generateId('p')}`.slice(0, 120);
+  try {
+    await setDoc(doc(db, 'lives', params.liveId, 'peers', peerId), {
+      id: peerId,
+      viewerId: params.viewer.uid,
+      viewerUsername: params.viewer.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      viewerPhotoURL: (params.viewer.photoURL || '').slice(0, 500),
+      status: 'joining',
+      offerSdp: '',
+      answerSdp: '',
+      visibility: 'circle',
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return peerId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `lives/${params.liveId}/peers/${peerId}`);
+  }
+}
+
+export async function setLivePeerOffer(params: {
+  liveId: string;
+  peerId: string;
+  offerSdp: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId), {
+      offerSdp: params.offerSdp.slice(0, 30000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if viewer left before offer was written
+  }
+}
+
+export async function setLivePeerAnswer(params: {
+  liveId: string;
+  peerId: string;
+  answerSdp: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId), {
+      answerSdp: params.answerSdp.slice(0, 30000),
+      status: 'watching',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if live ended before answer was written
+  }
+}
+
+export async function leaveLivePeer(liveId: string, peerId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'lives', liveId, 'peers', peerId));
+  } catch {
+    // Ignore if already removed
+  }
+}
+
+export async function addLiveIceCandidate(params: {
+  liveId: string;
+  peerId: string;
+  role: 'host' | 'viewer';
+  senderId: string;
+  candidateJson: string;
+}): Promise<void> {
+  const subcol = params.role === 'host' ? 'hostCandidates' : 'viewerCandidates';
+  const candId = generateId('lice');
+  try {
+    await setDoc(doc(db, 'lives', params.liveId, 'peers', params.peerId, subcol, candId), {
+      senderId: params.senderId,
+      candidate: params.candidateJson.slice(0, 4000),
+    });
+  } catch {
+    // Ignore transient ICE candidate error after peer close
+  }
+}
+
+export async function sendLiveComment(params: {
+  liveId: string;
+  author: Member;
+  text: string;
+  kind?: LiveComment['kind'];
+}): Promise<void> {
+  const cleanText = params.text.trim().slice(0, SCHEMA_LIMITS.liveCommentMax);
+  if (!cleanText) return;
+  const commentId = generateId('lcmt');
+  try {
+    await setDoc(doc(db, 'lives', params.liveId, 'comments', commentId), {
+      id: commentId,
+      liveId: params.liveId,
+      authorId: params.author.uid,
+      authorUsername: params.author.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      authorPhotoURL: (params.author.photoURL || '').slice(0, 500),
+      text: cleanText,
+      kind: params.kind || 'chat',
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore non-critical live chat write failure if stream ended
+  }
+}
+
 
