@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Download, FileText, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { deleteStory, formatRelativeTimeEs } from '../lib/socialService';
 import type { Member } from '../types/social';
 import { Avatar } from './Avatar';
@@ -28,6 +29,7 @@ export function StoryViewerModal({
 
   const currentGroup = groups[groupIndex];
   const currentStory = currentGroup?.stories[storyIndex];
+  const resolvedMediaUrl = useResolvedMediaUrl(currentStory?.mediaUrl);
 
   useEffect(() => {
     if (currentStory) {
@@ -208,16 +210,18 @@ export function StoryViewerModal({
 
         {/* Story Media Layer */}
         <div className="absolute inset-0 flex items-center justify-center">
-          {currentStory.mediaType === 'image' ? (
+          {!resolvedMediaUrl ? (
+            <div className="w-full h-full bg-[#121212] animate-pulse" />
+          ) : currentStory.mediaType === 'image' ? (
             <img
-              src={currentStory.mediaUrl}
+              src={resolvedMediaUrl}
               alt={currentStory.caption || 'Historia'}
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain"
             />
           ) : currentStory.mediaType === 'video' ? (
             <video
-              src={currentStory.mediaUrl}
+              src={resolvedMediaUrl}
               autoPlay
               playsInline
               muted={muted}
@@ -231,13 +235,13 @@ export function StoryViewerModal({
           ) : currentStory.mediaType === 'audio' ? (
             <div className="p-8 text-center space-y-4 z-20">
               <p className="text-sm font-medium text-white">Nota de audio</p>
-              <audio src={currentStory.mediaUrl} controls autoPlay className="w-64" />
+              <audio src={resolvedMediaUrl} controls autoPlay className="w-64" />
             </div>
           ) : (
             <div className="p-8 text-center space-y-4 z-20">
               <FileText className="w-12 h-12 text-white mx-auto" />
               <a
-                href={currentStory.mediaUrl}
+                href={resolvedMediaUrl}
                 download
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-black text-sm font-semibold"
               >

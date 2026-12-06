@@ -1,8 +1,28 @@
 import { Heart, MessageCircle, Repeat2, UserPlus } from 'lucide-react';
 import { useEffect } from 'react';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { formatRelativeTimeEs, markNotificationsRead } from '../lib/socialService';
 import type { ActivityNotification, Post } from '../types/social';
 import { Avatar } from './Avatar';
+
+function NotificationThumb({ thumbUrl }: { thumbUrl: string }) {
+  const resolved = useResolvedMediaUrl(thumbUrl);
+  if (!resolved) {
+    return (
+      <span className="text-[10px] text-[#A8A8A8] flex items-center justify-center w-full h-full">
+        Ver
+      </span>
+    );
+  }
+  return (
+    <img
+      src={resolved}
+      alt="Publicación"
+      referrerPolicy="no-referrer"
+      className="w-full h-full object-cover"
+    />
+  );
+}
 
 interface ActivityViewProps {
   notifications: ActivityNotification[];
@@ -95,12 +115,7 @@ export function ActivityView({
                       className="w-11 h-11 rounded bg-[#262626] overflow-hidden border border-[#363636] cursor-pointer"
                     >
                       {n.postThumbUrl ? (
-                        <img
-                          src={n.postThumbUrl}
-                          alt="Publicación"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
+                        <NotificationThumb thumbUrl={n.postThumbUrl} />
                       ) : (
                         <span className="text-[10px] text-[#A8A8A8] flex items-center justify-center w-full h-full">
                           Ver

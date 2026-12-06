@@ -29,6 +29,7 @@ import {
   toggleRepost,
   toggleSavePost,
 } from '../lib/socialService';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { SCHEMA_LIMITS, type Comment, type Member, type Post } from '../types/social';
 import { Avatar } from './Avatar';
 import { MediaRenderer } from './MediaRenderer';
@@ -152,6 +153,7 @@ export function PostDetailModal({
   };
 
   const currentMedia = livePost.mediaItems[slideIndex] || livePost.mediaItems[0];
+  const resolvedDownloadUrl = useResolvedMediaUrl(currentMedia?.url);
   const canDeletePost =
     livePost.authorId === currentMember.uid || currentMember.role === 'admin';
 
@@ -239,9 +241,9 @@ export function PostDetailModal({
             </div>
 
             <div className="flex items-center gap-2">
-              {currentMedia && (
+              {currentMedia && resolvedDownloadUrl && (
                 <a
-                  href={currentMedia.url}
+                  href={resolvedDownloadUrl}
                   download={currentMedia.fileName}
                   aria-label="Descargar archivo"
                   className="p-2 text-[#A8A8A8] hover:text-white"

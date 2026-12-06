@@ -222,6 +222,25 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidMediaAsset(data, expectedId) {
+      return data.keys().hasAll(['id', 'authorId', 'mimeType', 'totalChunks', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'mimeType', 'totalChunks', 'visibility', 'createdAt']) &&
+        data.id == expectedId &&
+        data.authorId is string && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
+        data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 30 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll(['index', 'data', 'visibility']) &&
+        data.keys().hasOnly(['index', 'data', 'visibility']) &&
+        data.index is int && data.index >= 0 && data.index < 30 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 850000 &&
+        data.visibility == 'circle';
+    }
+
     // 1. Invites (optional legacy collection managed by Oussama admin)
     match /invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isAdmin();
@@ -257,21 +276,17 @@ service cloud.firestore {
         incoming().inviteCode == existing().inviteCode &&
         incoming().visibility == existing().visibility &&
         incoming().createdAt == existing().createdAt && (
-          // Action: Profile edit by owner or admin
           ((isOwner(memberId) || isAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoURL', 'bio', 'updatedAt']) &&
             incoming().updatedAt == request.time) ||
-          // Action: Sync postsCount on post create/delete by owner or admin moderation
           ((isOwner(memberId) || isAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['postsCount', 'updatedAt']) &&
             incoming().updatedAt == request.time &&
             (incoming().postsCount == existing().postsCount + 1 || incoming().postsCount == existing().postsCount - 1)) ||
-          // Action: Sync followingCount by follower owner
           (isOwner(memberId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt']) &&
             incoming().updatedAt == request.time &&
             (incoming().followingCount == existing().followingCount + 1 || incoming().followingCount == existing().followingCount - 1)) ||
-          // Action: Sync followersCount atomically with follow doc create/delete
           (incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
             incoming().updatedAt == request.time && (
               (incoming().followersCount == existing().followersCount + 1 &&
@@ -282,7 +297,6 @@ service cloud.firestore {
         );
       allow delete: if isValidId(memberId) && isAdmin() && memberId != request.auth.uid;
 
-      // 2b. Isolated PII subcollection
       match /private/{docId} {
         allow get: if isValidId(memberId) && docId == 'info' && (isOwner(memberId) || isAdmin());
         allow list: if false;
@@ -292,7 +306,6 @@ service cloud.firestore {
         allow delete: if isValidId(memberId) && docId == 'info' && isAdmin();
       }
 
-      // 2c. Saved posts subcollection
       match /saves/{postId} {
         allow get: if isValidId(memberId) && isValidId(postId) && isMember() && isOwner(memberId);
         allow list: if isMember() && isOwner(memberId) && existing().postId is string;
@@ -344,32 +357,27 @@ service cloud.firestore {
         incoming().kind == existing().kind &&
         incoming().visibility == existing().visibility &&
         incoming().createdAt == existing().createdAt && (
-          // Action: Author or admin edits caption/location
           ((isOwner(existing().authorId) || isAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'updatedAt']) &&
             incoming().updatedAt == request.time) ||
-          // Action: Toggle Like atomically with /likes/{uid}
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
             (incoming().likesCount == existing().likesCount + 1 &&
               existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))) ||
             (incoming().likesCount == existing().likesCount - 1 &&
               !existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
           )) ||
-          // Action: Toggle Repost atomically with /reposts/{uid}
           (incoming().diff(existing()).affectedKeys().hasOnly(['repostsCount']) && (
             (incoming().repostsCount == existing().repostsCount + 1 &&
               existsAfter(/databases/$(database)/documents/posts/$(postId)/reposts/$(request.auth.uid))) ||
             (incoming().repostsCount == existing().repostsCount - 1 &&
               !existsAfter(/databases/$(database)/documents/posts/$(postId)/reposts/$(request.auth.uid)))
           )) ||
-          // Action: Sync Comments count on comment create/delete
           (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) &&
             (incoming().commentsCount == existing().commentsCount + 1 ||
              incoming().commentsCount == existing().commentsCount - 1))
         );
       allow delete: if isValidId(postId) && isMember() && (isOwner(existing().authorId) || isAdmin());
 
-      // 4a. Likes subcollection (Master Gate)
       match /likes/{userId} {
         allow get: if isValidId(postId) && isValidId(userId) && isMember() &&
           exists(/databases/$(database)/documents/posts/$(postId)) && existing().visibility == 'circle';
@@ -389,7 +397,6 @@ service cloud.firestore {
               get(/databases/$(database)/documents/posts/$(postId)).data.likesCount - 1);
       }
 
-      // 4b. Reposts subcollection (Master Gate)
       match /reposts/{userId} {
         allow get: if isValidId(postId) && isValidId(userId) && isMember() &&
           exists(/databases/$(database)/documents/posts/$(postId)) && existing().visibility == 'circle';
@@ -409,7 +416,6 @@ service cloud.firestore {
               get(/databases/$(database)/documents/posts/$(postId)).data.repostsCount - 1);
       }
 
-      // 4c. Comments subcollection (Master Gate)
       match /comments/{commentId} {
         allow get: if isValidId(postId) && isValidId(commentId) && isMember() &&
           exists(/databases/$(database)/documents/posts/$(postId)) && existing().visibility == 'circle';
@@ -436,7 +442,7 @@ service cloud.firestore {
       }
     }
 
-    // 5. Stories (24h ephemeral stories)
+    // 5. Stories
     match /stories/{storyId} {
       allow get: if isValidId(storyId) && isMember() && existing().visibility == 'circle';
       allow list: if isMember() && existing().visibility == 'circle';
@@ -450,7 +456,7 @@ service cloud.firestore {
       allow delete: if isValidId(storyId) && isMember() && (isOwner(existing().authorId) || isAdmin());
     }
 
-    // 6. Activity Notifications (likes, comments, reposts, follows — NO chat)
+    // 6. Activity Notifications
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && isMember() && existing().recipientId == request.auth.uid;
       allow list: if isMember() && existing().recipientId == request.auth.uid;
@@ -472,6 +478,36 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['read']);
       allow delete: if isValidId(notifId) && isMember() && (existing().recipientId == request.auth.uid || isAdmin());
+    }
+
+    // 7. Media Chunks (for static Cloudflare hosting without Storage/Blaze)
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId) && isMember() && existing().visibility == 'circle';
+      allow list: if false;
+      allow create: if isValidId(mediaId) && isMember() &&
+        isValidMediaAsset(incoming(), mediaId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(mediaId) && isMember() && (isOwner(existing().authorId) || isAdmin());
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(mediaId) && isValidId(chunkId) && isMember() &&
+          exists(/databases/$(database)/documents/media/$(mediaId)) &&
+          existing().visibility == 'circle';
+        allow list: if isValidId(mediaId) && isMember() &&
+          exists(/databases/$(database)/documents/media/$(mediaId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(mediaId) && isValidId(chunkId) && isMember() &&
+          exists(/databases/$(database)/documents/media/$(mediaId)) &&
+          get(/databases/$(database)/documents/media/$(mediaId)).data.authorId == request.auth.uid &&
+          isValidMediaChunk(incoming());
+        allow update: if false;
+        allow delete: if isValidId(mediaId) && isValidId(chunkId) && isMember() && (
+          get(/databases/$(database)/documents/media/$(mediaId)).data.authorId == request.auth.uid ||
+          isAdmin()
+        );
+      }
     }
   }
 }

@@ -15,14 +15,9 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8')) as {
-  projectId: string;
-};
-
 const adminApp = getApps().length
   ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
+  : initializeApp({ projectId: 'insta-399f7' });
 const adminAuth = getAuth(adminApp);
 
 const UPLOADS_DIR = path.resolve(__dirname, 'uploads');

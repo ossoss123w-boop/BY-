@@ -463,12 +463,37 @@
         "read",
         "createdAt"
       ]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Metadata for chunked media stored in Firestore for serverless deploys",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "totalChunks": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "mimeType", "totalChunks", "visibility", "createdAt"]
+    },
+    "MediaChunk": {
+      "title": "MediaChunk",
+      "description": "Base64 chunk of an uploaded file",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "maxLength": 850000 },
+        "visibility": { "type": "string", "enum": ["circle"] }
+      },
+      "required": ["index", "data", "visibility"]
     }
   },
   "firestore": {
     "/invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/Invite" },
-      "description": "Invitation codes controlled by Osama"
+      "description": "Invitation codes controlled by Oussama"
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
@@ -509,6 +534,14 @@
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Activity notifications for circle members"
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Media metadata for Cloudflare serverless uploads"
+    },
+    "/media/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaChunk" },
+      "description": "Media binary chunks stored in Firestore"
     }
   }
 }

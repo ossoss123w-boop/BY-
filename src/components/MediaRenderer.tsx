@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileText, Music, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import type { MediaItem } from '../types/social';
 
 interface MediaRendererProps {
@@ -23,10 +24,11 @@ export function MediaRenderer({
   const [muted, setMuted] = useState(true);
   const [playing, setPlaying] = useState(autoPlay);
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedUrl = useResolvedMediaUrl(item.url);
 
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid) return;
+    if (!vid || !resolvedUrl) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -44,7 +46,7 @@ export function MediaRenderer({
 
     observer.observe(vid);
     return () => observer.disconnect();
-  }, [autoPlay]);
+  }, [autoPlay, resolvedUrl]);
 
   const togglePlay = () => {
     const vid = videoRef.current;
@@ -70,9 +72,11 @@ export function MediaRenderer({
       className={`relative w-full ${aspectClass} bg-[#0A0A0A] overflow-hidden select-none flex items-center justify-center`}
       onDoubleClick={onDoubleTap}
     >
-      {item.mediaType === 'image' && !imgFailed ? (
+      {!resolvedUrl ? (
+        <div className="w-full h-full bg-[#121212] animate-pulse" />
+      ) : item.mediaType === 'image' && !imgFailed ? (
         <img
-          src={item.url}
+          src={resolvedUrl}
           alt={item.fileName}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
@@ -83,7 +87,7 @@ export function MediaRenderer({
         <>
           <video
             ref={videoRef}
-            src={item.url}
+            src={resolvedUrl}
             loop
             playsInline
             muted={muted}
@@ -132,7 +136,7 @@ export function MediaRenderer({
           {!compact && (
             <audio
               controls
-              src={item.url}
+              src={resolvedUrl}
               className="w-full max-w-xs accent-[#0095F6]"
             />
           )}
@@ -148,7 +152,7 @@ export function MediaRenderer({
           </div>
           {!compact && (
             <a
-              href={item.url}
+              href={resolvedUrl}
               download={item.fileName}
               onClick={(e) => e.stopPropagation()}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#262626] hover:bg-[#363636] text-xs font-semibold text-white transition-colors"

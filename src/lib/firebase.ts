@@ -2,19 +2,19 @@ import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
-// Configuración de Firebase integrada directamente en el código para despliegue en Cloudflare
+// Configuración de Firebase (proyecto insta-399f7) integrada para Cloudflare
 export const FIREBASE_CONFIG = {
-  projectId: 'augmented-hub-dg33w',
-  appId: '1:32569449333:web:d7366314bd0c815e30513c',
-  apiKey: 'AIzaSyBmlHus3dXo6DOXwGtEEE4sAPiR5CL3uRE',
-  authDomain: 'augmented-hub-dg33w.firebaseapp.com',
-  firestoreDatabaseId: 'ai-studio-f248cd0b-e40d-4de0-89d7-084fb0c4b720',
-  storageBucket: 'augmented-hub-dg33w.firebasestorage.app',
-  messagingSenderId: '32569449333',
+  apiKey: 'AIzaSyDljPzq8bnLmnkdLmq4mmhnQx-mpNmBXo8',
+  authDomain: 'insta-399f7.firebaseapp.com',
+  projectId: 'insta-399f7',
+  storageBucket: 'insta-399f7.firebasestorage.app',
+  messagingSenderId: '203015693951',
+  appId: '1:203015693951:web:fa8b81ab57fb840db4c14a',
+  measurementId: 'G-RCZ4R65RXX',
 };
 
 const app = initializeApp(FIREBASE_CONFIG);
-export const db = getFirestore(app, FIREBASE_CONFIG.firestoreDatabaseId);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 
 export const ADMIN_EMAIL = 'ossoss123w@gmail.com';

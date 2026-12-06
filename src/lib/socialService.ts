@@ -4,11 +4,15 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   increment,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -23,6 +27,7 @@ import {
   type ActivityNotification,
   type Invite,
   type MediaItem,
+  type MediaType,
   type Member,
   type Post,
 } from '../types/social';
@@ -62,45 +67,229 @@ export function formatRelativeTimeEs(ts?: Timestamp | null): string {
   return `${weeks} sem`;
 }
 
+function classifyClientMediaType(mimeType: string): MediaType {
+  if (mimeType.startsWith('image/') && !mimeType.includes('svg')) return 'image';
+  if (mimeType.startsWith('video/')) return 'video';
+  if (mimeType.startsWith('audio/')) return 'audio';
+  return 'file';
+}
+
+async function compressImageIfLarge(file: File): Promise<{ blob: Blob; mimeType: string }> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.type.includes('svg')) {
+    return { blob: file, mimeType: file.type || 'application/octet-stream' };
+  }
+  if (file.size <= 350 * 1024) {
+    return { blob: file, mimeType: file.type };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 1280;
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve({ blob: file, mimeType: file.type });
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (result) => {
+          if (result && result.size < file.size) {
+            resolve({ blob: result, mimeType: 'image/jpeg' });
+          } else {
+            resolve({ blob: file, mimeType: file.type });
+          }
+        },
+        'image/jpeg',
+        0.84,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ blob: file, mimeType: file.type });
+    };
+    img.src = objectUrl;
+  });
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function uploadFileToFirestoreChunks(file: File, uid: string): Promise<MediaItem> {
+  const { blob, mimeType } = await compressImageIfLarge(file);
+  const maxBytes = 12 * 1024 * 1024; // ~12 MB max for Firestore chunked storage
+  if (blob.size > maxBytes) {
+    throw new Error(
+      `"${file.name}" pesa más de 12 MB. Para vídeos muy grandes sin servidor, pega un enlace directo.`,
+    );
+  }
+
+  const buffer = await blob.arrayBuffer();
+  const base64 = arrayBufferToBase64(buffer);
+  const chunkCharSize = 700000; // ~700 KB chars per Firestore doc (well under 1 MB limit)
+  const totalChunks = Math.max(1, Math.ceil(base64.length / chunkCharSize));
+  if (totalChunks > 30) {
+    throw new Error(`"${file.name}" supera el tamaño máximo permitido.`);
+  }
+
+  const mediaId = generateId('med');
+  try {
+    await setDoc(doc(db, 'media', mediaId), {
+      id: mediaId,
+      authorId: uid,
+      mimeType: mimeType.slice(0, 100),
+      totalChunks,
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+    });
+
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = base64.slice(i * chunkCharSize, (i + 1) * chunkCharSize);
+      await setDoc(doc(db, 'media', mediaId, 'chunks', `c_${i}`), {
+        index: i,
+        data: slice,
+        visibility: 'circle',
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `media/${mediaId}`);
+  }
+
+  const safeName = (file.name || 'archivo')
+    .replace(/[^\w.\-\s()áéíóúñÁÉÍÓÚÑ]/g, '_')
+    .slice(0, SCHEMA_LIMITS.fileNameMax);
+
+  return {
+    url: `fsmedia://${mediaId}`,
+    mediaType: classifyClientMediaType(mimeType),
+    mimeType: mimeType.slice(0, 100),
+    fileName: safeName || 'archivo',
+  };
+}
+
+const resolvedMediaCache = new Map<string, Promise<string>>();
+
+export function resolveMediaUrl(url: string): Promise<string> {
+  if (!url || !url.startsWith('fsmedia://')) {
+    return Promise.resolve(url);
+  }
+  const existing = resolvedMediaCache.get(url);
+  if (existing) return existing;
+
+  const mediaId = url.slice('fsmedia://'.length);
+  const promise = (async () => {
+    const metaSnap = await getDoc(doc(db, 'media', mediaId));
+    if (!metaSnap.exists()) return '';
+    const meta = metaSnap.data() as { mimeType?: string };
+    const chunksSnap = await getDocs(
+      query(
+        collection(db, 'media', mediaId, 'chunks'),
+        where('visibility', '==', 'circle'),
+        limit(30),
+      ),
+    );
+    const ordered = chunksSnap.docs
+      .map((d) => d.data() as { index: number; data: string })
+      .sort((a, b) => a.index - b.index);
+    const fullBase64 = ordered.map((c) => c.data).join('');
+    const bytes = base64ToUint8Array(fullBase64);
+    const blob = new Blob([bytes.buffer as ArrayBuffer], {
+      type: meta.mimeType || 'application/octet-stream',
+    });
+    return URL.createObjectURL(blob);
+  })().catch(() => '');
+
+  resolvedMediaCache.set(url, promise);
+  return promise;
+}
+
 export async function uploadFilesToServer(files: File[]): Promise<MediaItem[]> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Debes iniciar sesión para subir archivos.');
   }
-  const token = await user.getIdToken();
-  const formData = new FormData();
-  for (const file of files.slice(0, 10)) {
-    formData.append('files', file);
+  const picked = files.slice(0, 10);
+
+  try {
+    const token = await user.getIdToken();
+    const formData = new FormData();
+    for (const file of picked) {
+      formData.append('files', file);
+    }
+
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as {
+        files: Array<{
+          url: string;
+          mediaType: 'image' | 'video' | 'audio' | 'file';
+          mimeType: string;
+          fileName: string;
+        }>;
+      };
+      return data.files.map((f) => ({
+        url: f.url.slice(0, 500),
+        mediaType: f.mediaType,
+        mimeType: f.mimeType.slice(0, 100),
+        fileName: f.fileName.slice(0, SCHEMA_LIMITS.fileNameMax),
+      }));
+    }
+
+    if (res.status === 413) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errBody.error || 'El archivo supera el límite permitido.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('límite')) {
+      throw err;
+    }
+    // Static Cloudflare Workers/Pages has no /api/upload server: fall back seamlessly to Firestore chunks
   }
 
-  const res = await fetch('/api/upload', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    body: formData,
-  });
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || 'No se pudieron subir los archivos.');
+  const results: MediaItem[] = [];
+  for (const file of picked) {
+    results.push(await uploadFileToFirestoreChunks(file, user.uid));
   }
-
-  const data = (await res.json()) as {
-    files: Array<{
-      url: string;
-      mediaType: 'image' | 'video' | 'audio' | 'file';
-      mimeType: string;
-      fileName: string;
-    }>;
-  };
-
-  return data.files.map((f) => ({
-    url: f.url.slice(0, 500),
-    mediaType: f.mediaType,
-    mimeType: f.mimeType.slice(0, 100),
-    fileName: f.fileName.slice(0, SCHEMA_LIMITS.fileNameMax),
-  }));
+  return results;
 }
 
 export async function bootstrapAdminMember(user: User): Promise<Member> {

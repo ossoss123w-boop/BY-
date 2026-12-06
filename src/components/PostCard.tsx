@@ -22,6 +22,7 @@ import {
   toggleRepost,
   toggleSavePost,
 } from '../lib/socialService';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { SCHEMA_LIMITS, type Member, type Post } from '../types/social';
 import { Avatar } from './Avatar';
 import { MediaRenderer } from './MediaRenderer';
@@ -136,6 +137,7 @@ export function PostCard({
   const canDelete =
     post.authorId === currentMember.uid || currentMember.role === 'admin';
   const currentMedia = post.mediaItems[slideIndex] || post.mediaItems[0];
+  const resolvedDownloadUrl = useResolvedMediaUrl(currentMedia?.url);
   const isLongCaption = post.caption.length > 120;
 
   return (
@@ -218,9 +220,9 @@ export function PostCard({
                 <Link2 className="w-4 h-4" />
                 <span>Copiar enlace</span>
               </button>
-              {currentMedia && (
+              {currentMedia && resolvedDownloadUrl && (
                 <a
-                  href={currentMedia.url}
+                  href={resolvedDownloadUrl}
                   download={currentMedia.fileName}
                   onClick={() => setMenuOpen(false)}
                   className="w-full px-3.5 py-2.5 text-left text-xs text-[#F5F5F5] hover:bg-[#363636] flex items-center gap-2.5"

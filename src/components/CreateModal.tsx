@@ -1,11 +1,11 @@
-import { Film, FileUp, ImagePlus, MapPin, Sparkles, Upload, X } from 'lucide-react';
+import { Film, FileUp, ImagePlus, Link2, MapPin, Sparkles, Upload, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
   createPost,
   createStory,
   uploadFilesToServer,
 } from '../lib/socialService';
-import { SCHEMA_LIMITS, type Member } from '../types/social';
+import { SCHEMA_LIMITS, type MediaType, type Member } from '../types/social';
 
 export type CreateMode = 'post' | 'reel' | 'story';
 
@@ -38,6 +38,11 @@ export function CreateModal({
   onCreated,
 }: CreateModalProps) {
   const [mode, setMode] = useState<CreateMode>(initialMode);
+  const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
+  const [externalUrl, setExternalUrl] = useState('');
+  const [externalType, setExternalType] = useState<MediaType>(
+    initialMode === 'reel' ? 'video' : 'image',
+  );
   const [previews, setPreviews] = useState<LocalPreview[]>([]);
   const [caption, setCaption] = useState('');
   const [location, setLocation] = useState('');
@@ -88,8 +93,81 @@ export function CreateModal({
     handleFilesSelected(e.dataTransfer.files);
   };
 
+  const isValidExternalUrl = (raw: string): boolean => {
+    try {
+      const parsed = new URL(raw.trim());
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
+  const inferTypeFromUrl = (raw: string): MediaType => {
+    const lower = raw.toLowerCase();
+    if (/\.(mp4|webm|mov|m4v)(\?|$)/.test(lower)) return 'video';
+    if (/\.(mp3|wav|ogg|m4a|aac)(\?|$)/.test(lower)) return 'audio';
+    if (/\.(jpg|jpeg|png|gif|webp|avif)(\?|$)/.test(lower)) return 'image';
+    return externalType;
+  };
+
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (sourceType === 'url') {
+      const cleanUrl = externalUrl.trim();
+      if (!isValidExternalUrl(cleanUrl) || cleanUrl.length > 500) {
+        setError('Introduce una URL válida (https://...) de máximo 500 caracteres.');
+        return;
+      }
+      setError('');
+      setUploading(true);
+      try {
+        const chosenType = inferTypeFromUrl(cleanUrl);
+        const mimeMap: Record<MediaType, string> = {
+          image: 'image/jpeg',
+          video: 'video/mp4',
+          audio: 'audio/mpeg',
+          file: 'application/octet-stream',
+        };
+        const fileNameFromUrl =
+          cleanUrl.split('/').pop()?.split('?')[0]?.slice(0, SCHEMA_LIMITS.fileNameMax) ||
+          'archivo_enlace';
+
+        if (mode === 'story') {
+          await createStory({
+            member: currentMember,
+            mediaUrl: cleanUrl,
+            mediaType: chosenType,
+            mimeType: mimeMap[chosenType],
+            caption,
+            bgColor: storyBg,
+          });
+        } else {
+          await createPost({
+            member: currentMember,
+            kind: mode,
+            mediaItems: [
+              {
+                url: cleanUrl,
+                mediaType: chosenType,
+                mimeType: mimeMap[chosenType],
+                fileName: fileNameFromUrl,
+              },
+            ],
+            caption,
+            location,
+          });
+        }
+        onCreated(mode);
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No se pudo publicar el enlace.');
+      } finally {
+        setUploading(false);
+      }
+      return;
+    }
+
     if (previews.length === 0) {
       setError('Selecciona al menos una foto, vídeo o archivo.');
       return;
@@ -129,6 +207,9 @@ export function CreateModal({
       setUploading(false);
     }
   };
+
+  const canSubmit =
+    sourceType === 'file' ? previews.length > 0 : isValidExternalUrl(externalUrl);
 
   const activePreview = previews[0];
 
@@ -203,27 +284,92 @@ export function CreateModal({
         </div>
 
         <form onSubmit={handlePublish} className="grid grid-cols-1 md:grid-cols-2">
-          {/* Left: Dropzone / Preview */}
+          {/* Left: Dropzone / Preview / URL */}
           <div
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
-            className="min-h-[300px] md:min-h-[380px] bg-black flex flex-col items-center justify-center p-4 border-b md:border-b-0 md:border-r border-[#262626] relative"
+            className="min-h-[300px] md:min-h-[380px] bg-black flex flex-col items-center justify-between p-4 border-b md:border-b-0 md:border-r border-[#262626] relative gap-3"
             style={mode === 'story' ? { backgroundColor: storyBg } : undefined}
           >
-            {activePreview ? (
-              <div className="w-full h-full flex flex-col items-center justify-center gap-3">
+            <div className="flex items-center gap-1 p-1 bg-[#121212] rounded-lg border border-[#262626] self-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceType('file');
+                  setError('');
+                }}
+                className={`px-3 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  sourceType === 'file' ? 'bg-[#262626] text-white' : 'text-[#A8A8A8]'
+                }`}
+              >
+                Subir archivo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceType('url');
+                  setError('');
+                }}
+                className={`px-3 py-1 rounded text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
+                  sourceType === 'url' ? 'bg-[#262626] text-white' : 'text-[#A8A8A8]'
+                }`}
+              >
+                <Link2 className="w-3 h-3" />
+                Pegar enlace
+              </button>
+            </div>
+
+            {sourceType === 'url' ? (
+              <div className="w-full flex-1 flex flex-col items-center justify-center gap-3 px-2">
+                <div className="w-full space-y-2">
+                  <label className="block text-xs text-[#A8A8A8]">
+                    Enlace directo (foto, vídeo grande &gt;12 MB, audio o archivo)
+                  </label>
+                  <input
+                    type="url"
+                    value={externalUrl}
+                    onChange={(e) => setExternalUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-10 px-3 rounded-lg bg-[#121212] border border-[#262626] focus:border-[#A8A8A8] text-xs text-white outline-none"
+                  />
+                </div>
+                <div className="w-full flex items-center gap-1.5 flex-wrap">
+                  {(['image', 'video', 'audio', 'file'] as MediaType[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setExternalType(t)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer border ${
+                        externalType === t
+                          ? 'bg-[#0095F6] border-[#0095F6] text-white'
+                          : 'bg-[#121212] border-[#262626] text-[#A8A8A8]'
+                      }`}
+                    >
+                      {t === 'image'
+                        ? 'Foto'
+                        : t === 'video'
+                        ? 'Vídeo'
+                        : t === 'audio'
+                        ? 'Audio'
+                        : 'Archivo'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : activePreview ? (
+              <div className="w-full flex-1 flex flex-col items-center justify-center gap-3">
                 {activePreview.kind === 'image' ? (
                   <img
                     src={activePreview.objectUrl}
                     alt={activePreview.file.name}
-                    className="max-h-[280px] w-full object-contain rounded"
+                    className="max-h-[250px] w-full object-contain rounded"
                   />
                 ) : activePreview.kind === 'video' ? (
                   <video
                     src={activePreview.objectUrl}
                     controls
                     playsInline
-                    className="max-h-[280px] w-full rounded"
+                    className="max-h-[250px] w-full rounded"
                   />
                 ) : activePreview.kind === 'audio' ? (
                   <div className="w-full p-4 bg-[#121212] rounded-lg border border-[#262626] space-y-3 text-center">
@@ -257,7 +403,7 @@ export function CreateModal({
                 </button>
               </div>
             ) : (
-              <div className="text-center space-y-4 p-4">
+              <div className="text-center space-y-4 p-4 flex-1 flex flex-col items-center justify-center">
                 <div className="w-16 h-16 rounded-full border border-[#363636] mx-auto flex items-center justify-center text-[#F5F5F5]">
                   {mode === 'reel' ? (
                     <Film className="w-7 h-7" />
@@ -277,8 +423,8 @@ export function CreateModal({
                   </p>
                   <p className="text-xs text-[#737373]">
                     {mode === 'post'
-                      ? 'Hasta 10 archivos por publicación (máx. 100 MB c/u)'
-                      : 'Cualquier formato soportado (máx. 100 MB)'}
+                      ? 'Hasta 10 archivos por publicación (máx. 12 MB c/u en Cloudflare)'
+                      : 'Cualquier formato soportado (máx. 12 MB en Cloudflare o usa enlace)'}
                   </p>
                 </div>
                 <button
@@ -385,7 +531,7 @@ export function CreateModal({
               </button>
               <button
                 type="submit"
-                disabled={uploading || previews.length === 0}
+                disabled={uploading || !canSubmit}
                 className="px-5 py-2 rounded-lg bg-[#0095F6] hover:bg-[#1877F2] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer"
               >
                 {uploading ? 'Subiendo...' : 'Compartir'}

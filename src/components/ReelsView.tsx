@@ -19,6 +19,7 @@ import {
   toggleRepost,
   toggleSavePost,
 } from '../lib/socialService';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import type { Member, Post } from '../types/social';
 import { Avatar } from './Avatar';
 
@@ -74,9 +75,12 @@ function ReelItem({
     };
   }, [currentMember.uid, reel.id]);
 
+  const media = reel.mediaItems[0];
+  const resolvedMediaUrl = useResolvedMediaUrl(media?.url);
+
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid) return;
+    if (!vid || !resolvedMediaUrl) return;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -99,7 +103,7 @@ function ReelItem({
     );
     observer.observe(vid);
     return () => observer.disconnect();
-  }, []);
+  }, [resolvedMediaUrl]);
 
   const togglePlay = () => {
     const vid = videoRef.current;
@@ -112,16 +116,16 @@ function ReelItem({
     }
   };
 
-  const media = reel.mediaItems[0];
-
   return (
     <div className="snap-start h-[calc(100vh-112px)] md:h-[calc(100vh-36px)] flex items-center justify-center py-2">
       <div className="relative h-full w-full max-w-[410px] rounded-xl overflow-hidden bg-[#0D0D0D] border border-[#262626] flex items-center justify-center">
-        {media?.mediaType === 'video' ? (
+        {!resolvedMediaUrl ? (
+          <div className="w-full h-full bg-[#121212] animate-pulse" />
+        ) : media?.mediaType === 'video' ? (
           <>
             <video
               ref={videoRef}
-              src={media.url}
+              src={resolvedMediaUrl}
               loop
               playsInline
               muted={muted}
@@ -156,7 +160,7 @@ function ReelItem({
           </>
         ) : media?.mediaType === 'image' ? (
           <img
-            src={media.url}
+            src={resolvedMediaUrl}
             alt={reel.caption || media.fileName}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
@@ -167,7 +171,7 @@ function ReelItem({
             <p className="text-sm text-white">{media?.fileName}</p>
             {media && (
               <a
-                href={media.url}
+                href={resolvedMediaUrl}
                 download={media.fileName}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#262626] text-xs font-semibold text-white"
               >
@@ -262,9 +266,9 @@ function ReelItem({
             <Bookmark className={`w-6 h-6 drop-shadow ${isSaved ? 'fill-white' : ''}`} />
           </button>
 
-          {media && (
+          {media && resolvedMediaUrl && (
             <a
-              href={media.url}
+              href={resolvedMediaUrl}
               download={media.fileName}
               aria-label="Descargar reel"
               className="text-white/90 hover:text-white"

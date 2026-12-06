@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 
 interface AvatarProps {
   src?: string;
@@ -28,15 +29,16 @@ export function Avatar({
   className = '',
 }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
+  const resolvedSrc = useResolvedMediaUrl(src);
   const initial = (username || 'O').charAt(0).toUpperCase();
 
   const inner = (
     <div
       className={`${SIZE_MAP[size]} rounded-full overflow-hidden bg-[#262626] flex items-center justify-center font-semibold text-[#F5F5F5] shrink-0 select-none ${className}`}
     >
-      {src && !imgError ? (
+      {resolvedSrc && !imgError ? (
         <img
-          src={src}
+          src={resolvedSrc}
           alt={username}
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
