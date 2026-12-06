@@ -108,7 +108,7 @@ export function ActivityView({
 
                 <div className="flex items-center gap-3 shrink-0">
                   {getIcon(n.type)}
-                  {linkedPost && (
+                  {linkedPost ? (
                     <button
                       type="button"
                       onClick={() => onOpenPost(linkedPost)}
@@ -122,7 +122,11 @@ export function ActivityView({
                         </span>
                       )}
                     </button>
-                  )}
+                  ) : n.postThumbUrl ? (
+                    <div className="w-11 h-11 rounded bg-[#262626] overflow-hidden border border-[#363636]">
+                      <NotificationThumb thumbUrl={n.postThumbUrl} />
+                    </div>
+                  ) : null}
                 </div>
               </div>
             );

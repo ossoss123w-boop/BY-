@@ -24,6 +24,7 @@ export function ExploreView({
   onOpenProfile,
 }: ExploreViewProps) {
   const [queryText, setQueryText] = useState('');
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'file'>('all');
 
   const q = queryText.trim().toLowerCase();
 
@@ -37,14 +38,22 @@ export function ExploreView({
   }, [members, q]);
 
   const filteredPosts = useMemo(() => {
-    if (!q) return posts;
-    return posts.filter(
-      (p) =>
+    return posts.filter((p) => {
+      const firstType = p.mediaItems[0]?.mediaType;
+      if (mediaFilter === 'video' && p.kind !== 'reel' && firstType !== 'video') {
+        return false;
+      }
+      if (mediaFilter !== 'all' && mediaFilter !== 'video' && firstType !== mediaFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         p.caption.toLowerCase().includes(q) ||
         p.authorUsername.toLowerCase().includes(q) ||
-        p.location.toLowerCase().includes(q),
-    );
-  }, [posts, q]);
+        p.location.toLowerCase().includes(q)
+      );
+    });
+  }, [mediaFilter, posts, q]);
 
   return (
     <div className="max-w-[935px] mx-auto px-3 md:px-6 py-4 md:py-8 space-y-6">
@@ -113,7 +122,33 @@ export function ExploreView({
 
       {/* Explore Media Grid */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-[#A8A8A8]">Explorar contenido</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[#A8A8A8]">Explorar contenido</h2>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                ['all', 'Todo'],
+                ['image', 'Fotos'],
+                ['video', 'Vídeos'],
+                ['audio', 'Audios'],
+                ['file', 'Archivos'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setMediaFilter(key)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  mediaFilter === key
+                    ? 'bg-white text-black'
+                    : 'bg-[#181818] text-[#A8A8A8] hover:text-white border border-[#262626]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
         {filteredPosts.length === 0 ? (
           <div className="py-16 text-center border border-[#262626] rounded-lg bg-[#0B0B0B]">
             <p className="text-sm text-[#A8A8A8]">

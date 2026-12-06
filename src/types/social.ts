@@ -17,6 +17,7 @@ export const SCHEMA_LIMITS = {
   storyCaptionMax: 220,
   fileNameMax: 120,
   previewTextMax: 140,
+  chatMessageMax: 2000,
 } as const;
 
 export type MediaType = 'image' | 'video' | 'audio' | 'file';
@@ -96,6 +97,31 @@ export interface Story {
   expiresAt: Timestamp;
 }
 
+export interface StoryComment {
+  id: string;
+  storyId: string;
+  authorId: string;
+  authorUsername: string;
+  authorPhotoURL: string;
+  text: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
+}
+
+export interface StoryView {
+  userId: string;
+  username: string;
+  photoURL: string;
+  visibility: 'circle';
+  viewedAt: Timestamp;
+}
+
+export interface StoryLike {
+  userId: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
+}
+
 export interface ActivityNotification {
   id: string;
   recipientId: string;
@@ -110,4 +136,61 @@ export interface ActivityNotification {
   createdAt: Timestamp;
 }
 
-export type NavTab = 'home' | 'reels' | 'explore' | 'activity' | 'profile';
+export type ChatMessageKind = 'text' | 'image' | 'video' | 'audio' | 'file' | 'call';
+
+export interface ChatThread {
+  id: string;
+  participants: string[];
+  lastMessageText: string;
+  lastMessageType: ChatMessageKind;
+  lastSenderId: string;
+  unreadBy: string[];
+  visibility: 'circle';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface ChatMessage {
+  id: string;
+  chatId: string;
+  senderId: string;
+  senderUsername: string;
+  senderPhotoURL: string;
+  kind: ChatMessageKind;
+  text: string;
+  mediaUrl: string;
+  mimeType: string;
+  fileName: string;
+  durationSec: number;
+  visibility: 'circle';
+  createdAt: Timestamp;
+}
+
+export type CallMode = 'audio' | 'video';
+export type CallStatus = 'ringing' | 'active' | 'ended' | 'rejected' | 'missed';
+
+export interface CallSession {
+  id: string;
+  chatId: string;
+  callerId: string;
+  callerUsername: string;
+  callerPhotoURL: string;
+  calleeId: string;
+  calleeUsername: string;
+  calleePhotoURL: string;
+  participants: string[];
+  mode: CallMode;
+  status: CallStatus;
+  offerSdp: string;
+  answerSdp: string;
+  visibility: 'circle';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface IceCandidateDoc {
+  senderId: string;
+  candidate: string;
+}
+
+export type NavTab = 'home' | 'reels' | 'explore' | 'messages' | 'activity' | 'profile';

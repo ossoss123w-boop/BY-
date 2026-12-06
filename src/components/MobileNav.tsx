@@ -1,4 +1,4 @@
-import { Compass, Film, Heart, Home, PlusSquare } from 'lucide-react';
+import { Compass, Film, Heart, Home, MessageCircle, PlusSquare } from 'lucide-react';
 import type { Member, NavTab } from '../types/social';
 import { Avatar } from './Avatar';
 
@@ -8,6 +8,7 @@ interface MobileNavProps {
   onOpenCreate: () => void;
   currentMember: Member;
   unreadCount: number;
+  unreadMessagesCount: number;
 }
 
 export function MobileTopBar({
@@ -15,6 +16,7 @@ export function MobileTopBar({
   onSelectTab,
   onOpenCreate,
   unreadCount,
+  unreadMessagesCount,
 }: Omit<MobileNavProps, 'currentMember'>) {
   return (
     <header className="md:hidden sticky top-0 z-30 h-[52px] bg-black/95 backdrop-blur-md border-b border-[#262626] px-4 flex items-center justify-between">
@@ -45,6 +47,17 @@ export function MobileTopBar({
             <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#FF3040]" />
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => onSelectTab('messages')}
+          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center text-[#F5F5F5]"
+          aria-label="Mensajes"
+        >
+          <MessageCircle className={`w-6 h-6 ${activeTab === 'messages' ? 'fill-white' : ''}`} />
+          {unreadMessagesCount > 0 && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#0095F6]" />
+          )}
+        </button>
       </div>
     </header>
   );
@@ -53,9 +66,9 @@ export function MobileTopBar({
 export function MobileBottomBar({
   activeTab,
   onSelectTab,
-  onOpenCreate,
   currentMember,
-}: Omit<MobileNavProps, 'unreadCount'>) {
+  unreadMessagesCount,
+}: Omit<MobileNavProps, 'unreadCount' | 'onOpenCreate'>) {
   return (
     <nav
       className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-black/95 backdrop-blur-md border-t border-[#262626] grid grid-cols-5 items-center"
@@ -81,20 +94,25 @@ export function MobileBottomBar({
 
       <button
         type="button"
-        onClick={onOpenCreate}
-        className="min-h-[44px] flex items-center justify-center text-white"
-        aria-label="Subir contenido"
-      >
-        <PlusSquare className="w-6 h-6 stroke-[1.9]" />
-      </button>
-
-      <button
-        type="button"
         onClick={() => onSelectTab('reels')}
         className="min-h-[44px] flex items-center justify-center text-white"
         aria-label="Reels"
       >
         <Film className={`w-6 h-6 ${activeTab === 'reels' ? 'stroke-[2.6]' : 'stroke-[1.8]'}`} />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectTab('messages')}
+        className="relative min-h-[44px] flex items-center justify-center text-white"
+        aria-label="Mensajes"
+      >
+        <MessageCircle
+          className={`w-6 h-6 ${activeTab === 'messages' ? 'stroke-[2.6]' : 'stroke-[1.8]'}`}
+        />
+        {unreadMessagesCount > 0 && (
+          <span className="absolute top-2.5 right-4 w-2 h-2 rounded-full bg-[#0095F6]" />
+        )}
       </button>
 
       <button

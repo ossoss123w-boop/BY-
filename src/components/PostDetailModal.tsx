@@ -33,20 +33,25 @@ import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { SCHEMA_LIMITS, type Comment, type Member, type Post } from '../types/social';
 import { Avatar } from './Avatar';
 import { MediaRenderer } from './MediaRenderer';
+import { RichText } from './RichText';
 
 interface PostDetailModalProps {
   post: Post;
   currentMember: Member;
+  members: Member[];
   isSaved: boolean;
   onClose: () => void;
+  onOpenLikes: (post: Post) => void;
   onOpenAuthorProfile: (uid: string) => void;
 }
 
 export function PostDetailModal({
   post,
   currentMember,
+  members,
   isSaved,
   onClose,
+  onOpenLikes,
   onOpenAuthorProfile,
 }: PostDetailModalProps) {
   const [comments, setComments] = useState<Comment[]>([]);
@@ -277,8 +282,15 @@ export function PostDetailModal({
                   <span className="font-semibold text-[#F5F5F5] mr-1.5">
                     {livePost.authorUsername}
                   </span>
-                  <span className="text-[#F5F5F5] whitespace-pre-wrap break-words">
-                    {livePost.caption}
+                  <span className="text-[#F5F5F5]">
+                    <RichText
+                      text={livePost.caption}
+                      members={members}
+                      onOpenProfile={(uid) => {
+                        onClose();
+                        onOpenAuthorProfile(uid);
+                      }}
+                    />
                   </span>
                   <p className="text-[11px] text-[#737373] mt-1">
                     {formatRelativeTimeEs(livePost.createdAt)}
@@ -320,7 +332,16 @@ export function PostDetailModal({
                       >
                         {cmt.authorUsername}
                       </button>
-                      <span className="text-[#F5F5F5] break-words">{cmt.text}</span>
+                      <span className="text-[#F5F5F5]">
+                        <RichText
+                          text={cmt.text}
+                          members={members}
+                          onOpenProfile={(uid) => {
+                            onClose();
+                            onOpenAuthorProfile(uid);
+                          }}
+                        />
+                      </span>
                       <div className="flex items-center gap-3 mt-1 text-[11px] text-[#737373]">
                         <span>{formatRelativeTimeEs(cmt.createdAt)}</span>
                         {canDeleteCmt && (
@@ -385,6 +406,17 @@ export function PostDetailModal({
                 <Bookmark className={`w-6 h-6 ${isSaved ? 'fill-white text-white' : ''}`} />
               </button>
             </div>
+            {livePost.likesCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenLikes(livePost)}
+                className="text-xs font-semibold text-[#F5F5F5] hover:text-[#A8A8A8] cursor-pointer tabular-nums"
+              >
+                {livePost.likesCount === 1
+                  ? 'Le gusta a 1 persona'
+                  : `Le gusta a ${livePost.likesCount} personas`}
+              </button>
+            )}
           </div>
 
           {/* Add Comment Form */}

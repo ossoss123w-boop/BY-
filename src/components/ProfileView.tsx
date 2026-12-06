@@ -1,4 +1,4 @@
-import { Bookmark, Film, Grid, Layers, ShieldCheck, X } from 'lucide-react';
+import { Bookmark, Film, Grid, Layers, MessageCircle, Phone, ShieldCheck, X } from 'lucide-react';
 import { useState } from 'react';
 import { updateMemberProfile, uploadFilesToServer } from '../lib/socialService';
 import { SCHEMA_LIMITS, type Member, type Post } from '../types/social';
@@ -15,6 +15,8 @@ interface ProfileViewProps {
   onOpenPost: (post: Post) => void;
   onOpenCreate: () => void;
   onOpenInvites: () => void;
+  onOpenChat?: (memberUid: string) => void;
+  onStartCall?: (member: Member) => void;
 }
 
 export function ProfileView({
@@ -27,6 +29,8 @@ export function ProfileView({
   onOpenPost,
   onOpenCreate,
   onOpenInvites,
+  onOpenChat,
+  onStartCall,
 }: ProfileViewProps) {
   const isOwnProfile = member.uid === currentMember.uid;
   const [profileTab, setProfileTab] = useState<'posts' | 'reels' | 'saved'>('posts');
@@ -120,17 +124,39 @@ export function ProfileView({
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={onToggleFollow}
-                className={`px-5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  isFollowing
-                    ? 'bg-[#262626] hover:bg-[#363636] text-white'
-                    : 'bg-[#0095F6] hover:bg-[#1877F2] text-white'
-                }`}
-              >
-                {isFollowing ? 'Siguiendo' : 'Seguir'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onToggleFollow}
+                  className={`px-5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    isFollowing
+                      ? 'bg-[#262626] hover:bg-[#363636] text-white'
+                      : 'bg-[#0095F6] hover:bg-[#1877F2] text-white'
+                  }`}
+                >
+                  {isFollowing ? 'Siguiendo' : 'Seguir'}
+                </button>
+                {onOpenChat && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenChat(member.uid)}
+                    className="px-4 py-1.5 rounded-lg bg-[#262626] hover:bg-[#363636] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    Mensaje
+                  </button>
+                )}
+                {onStartCall && (
+                  <button
+                    type="button"
+                    onClick={() => onStartCall(member)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#262626] hover:bg-[#363636] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-[#0095F6]" />
+                    Llamar
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

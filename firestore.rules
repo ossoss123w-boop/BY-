@@ -168,6 +168,35 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStoryComment(data, expectedStoryId) {
+      return data.keys().hasAll([
+          'id', 'storyId', 'authorId', 'authorUsername', 'authorPhotoURL',
+          'text', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'storyId', 'authorId', 'authorUsername', 'authorPhotoURL',
+          'text', 'visibility', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.storyId == expectedStoryId &&
+        data.authorId is string && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorUsername is string && data.authorUsername.size() >= 2 && data.authorUsername.size() <= 30 &&
+        data.authorPhotoURL is string && data.authorPhotoURL.size() <= 500 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStoryView(data, expectedUid) {
+      return data.keys().hasAll(['userId', 'username', 'photoURL', 'visibility', 'viewedAt']) &&
+        data.keys().hasOnly(['userId', 'username', 'photoURL', 'visibility', 'viewedAt']) &&
+        data.userId == expectedUid &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.visibility == 'circle' &&
+        data.viewedAt is timestamp;
+    }
+
     function isValidStory(data) {
       return data.keys().hasAll([
           'id', 'authorId', 'authorUsername', 'authorPhotoURL',
@@ -241,6 +270,101 @@ service cloud.firestore {
         data.visibility == 'circle';
     }
 
+    function isValidMemberPush(data) {
+      return data.keys().hasAll(['uid', 'endpoint', 'p256dh', 'auth', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'endpoint', 'p256dh', 'auth', 'updatedAt']) &&
+        data.uid is string && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 1000 &&
+        data.p256dh is string && data.p256dh.size() >= 10 && data.p256dh.size() <= 400 &&
+        data.auth is string && data.auth.size() >= 6 && data.auth.size() <= 200 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll([
+          'id', 'participants', 'lastMessageText', 'lastMessageType',
+          'lastSenderId', 'unreadBy', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'participants', 'lastMessageText', 'lastMessageType',
+          'lastSenderId', 'unreadBy', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.participants[0] is string && data.participants[1] is string &&
+        data.participants[0] != data.participants[1] &&
+        data.lastMessageText is string && data.lastMessageText.size() <= 300 &&
+        data.lastMessageType in ['text', 'image', 'video', 'audio', 'file', 'call'] &&
+        data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
+        data.unreadBy is list && data.unreadBy.size() <= 2 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, expectedChatId) {
+      return data.keys().hasAll([
+          'id', 'chatId', 'senderId', 'senderUsername', 'senderPhotoURL',
+          'kind', 'text', 'mediaUrl', 'mimeType', 'fileName', 'durationSec',
+          'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'chatId', 'senderId', 'senderUsername', 'senderPhotoURL',
+          'kind', 'text', 'mediaUrl', 'mimeType', 'fileName', 'durationSec',
+          'visibility', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.chatId == expectedChatId &&
+        data.senderId is string && data.senderId.size() <= 128 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderUsername is string && data.senderUsername.size() >= 2 && data.senderUsername.size() <= 30 &&
+        data.senderPhotoURL is string && data.senderPhotoURL.size() <= 500 &&
+        data.kind in ['text', 'image', 'video', 'audio', 'file', 'call'] &&
+        data.text is string && data.text.size() <= 2000 &&
+        data.mediaUrl is string && data.mediaUrl.size() <= 500 &&
+        data.mimeType is string && data.mimeType.size() <= 100 &&
+        data.fileName is string && data.fileName.size() <= 120 &&
+        data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCall(data) {
+      return data.keys().hasAll([
+          'id', 'chatId', 'callerId', 'callerUsername', 'callerPhotoURL',
+          'calleeId', 'calleeUsername', 'calleePhotoURL', 'participants',
+          'mode', 'status', 'offerSdp', 'answerSdp', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'chatId', 'callerId', 'callerUsername', 'callerPhotoURL',
+          'calleeId', 'calleeUsername', 'calleePhotoURL', 'participants',
+          'mode', 'status', 'offerSdp', 'answerSdp', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.chatId is string && data.chatId.size() <= 128 && data.chatId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.callerId is string && data.callerId.size() <= 128 && data.callerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.callerUsername is string && data.callerUsername.size() >= 2 && data.callerUsername.size() <= 30 &&
+        data.callerPhotoURL is string && data.callerPhotoURL.size() <= 500 &&
+        data.calleeId is string && data.calleeId.size() <= 128 && data.calleeId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.calleeUsername is string && data.calleeUsername.size() >= 2 && data.calleeUsername.size() <= 30 &&
+        data.calleePhotoURL is string && data.calleePhotoURL.size() <= 500 &&
+        data.callerId != data.calleeId &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.mode in ['audio', 'video'] &&
+        data.status in ['ringing', 'active', 'ended', 'rejected', 'missed'] &&
+        data.offerSdp is string && data.offerSdp.size() <= 30000 &&
+        data.answerSdp is string && data.answerSdp.size() <= 30000 &&
+        data.visibility == 'circle' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIceCandidate(data) {
+      return data.keys().hasAll(['senderId', 'candidate']) &&
+        data.keys().hasOnly(['senderId', 'candidate']) &&
+        data.senderId is string && data.senderId.size() <= 128 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.candidate is string && data.candidate.size() >= 2 && data.candidate.size() <= 4000;
+    }
+
     // 1. Invites (optional legacy collection managed by Oussama admin)
     match /invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isAdmin();
@@ -298,12 +422,15 @@ service cloud.firestore {
       allow delete: if isValidId(memberId) && isAdmin() && memberId != request.auth.uid;
 
       match /private/{docId} {
-        allow get: if isValidId(memberId) && docId == 'info' && (isOwner(memberId) || isAdmin());
+        allow get: if isValidId(memberId) && docId in ['info', 'push'] && (isOwner(memberId) || isAdmin());
         allow list: if false;
-        allow create, update: if isValidId(memberId) && docId == 'info' && isSignedIn() &&
-          isOwner(memberId) && isValidMemberPrivate(incoming()) &&
-          incoming().uid == memberId && incoming().updatedAt == request.time;
-        allow delete: if isValidId(memberId) && docId == 'info' && isAdmin();
+        allow create, update: if isValidId(memberId) && isSignedIn() && isOwner(memberId) && (
+          (docId == 'info' && isValidMemberPrivate(incoming()) &&
+            incoming().uid == memberId && incoming().updatedAt == request.time) ||
+          (docId == 'push' && isValidMemberPush(incoming()) &&
+            incoming().uid == memberId && incoming().updatedAt == request.time)
+        );
+        allow delete: if isValidId(memberId) && docId in ['info', 'push'] && (isOwner(memberId) || isAdmin());
       }
 
       match /saves/{postId} {
@@ -454,6 +581,57 @@ service cloud.firestore {
         incoming().expiresAt > request.time;
       allow update: if false;
       allow delete: if isValidId(storyId) && isMember() && (isOwner(existing().authorId) || isAdmin());
+
+      match /comments/{commentId} {
+        allow get: if isValidId(storyId) && isValidId(commentId) && isMember() &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) && existing().visibility == 'circle';
+        allow list: if isMember() && exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(storyId) && isValidId(commentId) && isMember() &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          isValidStoryComment(incoming(), storyId) &&
+          incoming().id == commentId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(storyId) && isValidId(commentId) && isMember() && (
+          isOwner(existing().authorId) ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid ||
+          isAdmin()
+        );
+      }
+
+      match /views/{userId} {
+        allow get: if isValidId(storyId) && isValidId(userId) && isMember() &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) && existing().visibility == 'circle';
+        allow list: if isMember() && exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(storyId) && isValidId(userId) && isMember() &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          isValidStoryView(incoming(), userId) &&
+          incoming().viewedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(storyId) && isValidId(userId) && isMember() && (
+          isOwner(userId) ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid ||
+          isAdmin()
+        );
+      }
+
+      match /likes/{userId} {
+        allow get: if isValidId(storyId) && isValidId(userId) && isMember() &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) && existing().visibility == 'circle';
+        allow list: if isMember() && exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          existing().visibility == 'circle';
+        allow create: if isValidId(storyId) && isValidId(userId) && isMember() &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          isValidInteraction(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(storyId) && isValidId(userId) && isMember() && isOwner(userId);
+      }
     }
 
     // 6. Activity Notifications
@@ -507,6 +685,109 @@ service cloud.firestore {
           get(/databases/$(database)/documents/media/$(mediaId)).data.authorId == request.auth.uid ||
           isAdmin()
         );
+      }
+    }
+
+    // 8. Private Direct Chats (Messages, Voice Notes & Media)
+    match /chats/{chatId} {
+      allow get: if isValidId(chatId) && isMember() && request.auth.uid in existing().participants;
+      allow list: if isMember() && request.auth.uid in existing().participants;
+      allow create: if isValidId(chatId) && isMember() &&
+        isValidChat(incoming()) &&
+        incoming().id == chatId &&
+        request.auth.uid in incoming().participants &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(chatId) && isMember() &&
+        request.auth.uid in existing().participants &&
+        isValidChat(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().participants == existing().participants &&
+        incoming().visibility == existing().visibility &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(chatId) && isMember() &&
+        (request.auth.uid in existing().participants || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isValidId(chatId) && isValidId(messageId) && isMember() &&
+          exists(/databases/$(database)/documents/chats/$(chatId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        allow list: if isValidId(chatId) && isMember() &&
+          exists(/databases/$(database)/documents/chats/$(chatId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        allow create: if isValidId(chatId) && isValidId(messageId) && isMember() &&
+          exists(/databases/$(database)/documents/chats/$(chatId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
+          isValidChatMessage(incoming(), chatId) &&
+          incoming().id == messageId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(chatId) && isValidId(messageId) && isMember() &&
+          (isOwner(existing().senderId) || isAdmin());
+      }
+    }
+
+    // 9. WebRTC Voice & Video Call Signaling
+    match /calls/{callId} {
+      allow get: if isValidId(callId) && isMember() && request.auth.uid in existing().participants;
+      allow list: if isMember() && request.auth.uid in existing().participants;
+      allow create: if isValidId(callId) && isMember() &&
+        isValidCall(incoming()) &&
+        incoming().id == callId &&
+        incoming().callerId == request.auth.uid &&
+        request.auth.uid in incoming().participants &&
+        incoming().calleeId in incoming().participants &&
+        incoming().status == 'ringing' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().calleeId));
+      allow update: if isValidId(callId) && isMember() &&
+        request.auth.uid in existing().participants &&
+        isValidCall(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().callerId == existing().callerId &&
+        incoming().calleeId == existing().calleeId &&
+        incoming().participants == existing().participants &&
+        incoming().mode == existing().mode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(callId) && isMember() &&
+        (request.auth.uid in existing().participants || isAdmin());
+
+      match /callerCandidates/{candId} {
+        allow get: if isValidId(callId) && isValidId(candId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants;
+        allow list: if isValidId(callId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants;
+        allow create: if isValidId(callId) && isValidId(candId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants &&
+          isValidIceCandidate(incoming()) &&
+          incoming().senderId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(callId) && isValidId(candId) && isMember() &&
+          (isOwner(existing().senderId) || isAdmin());
+      }
+
+      match /calleeCandidates/{candId} {
+        allow get: if isValidId(callId) && isValidId(candId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants;
+        allow list: if isValidId(callId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants;
+        allow create: if isValidId(callId) && isValidId(candId) && isMember() &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants &&
+          isValidIceCandidate(incoming()) &&
+          incoming().senderId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(callId) && isValidId(candId) && isMember() &&
+          (isOwner(existing().senderId) || isAdmin());
       }
     }
   }

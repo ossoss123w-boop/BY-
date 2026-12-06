@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import webpush from 'web-push';
 
 dotenv.config();
 
@@ -22,6 +23,45 @@ const adminAuth = getAuth(adminApp);
 
 const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const PUSH_SUBS_FILE = path.join(UPLOADS_DIR, '.push-subscriptions.json');
+
+const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY || '').trim();
+const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
+const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || 'mailto:ossoss123w@gmail.com').trim();
+const PUSH_CONFIGURED = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
+
+if (PUSH_CONFIGURED) {
+  try {
+    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  } catch (err) {
+    console.warn('Invalid VAPID configuration:', err);
+  }
+}
+
+interface StoredPushSub {
+  uid: string;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  updatedAt: number;
+}
+
+function loadPushSubscriptions(): Record<string, StoredPushSub> {
+  try {
+    if (!fs.existsSync(PUSH_SUBS_FILE)) return {};
+    const raw = fs.readFileSync(PUSH_SUBS_FILE, 'utf8');
+    return JSON.parse(raw) as Record<string, StoredPushSub>;
+  } catch {
+    return {};
+  }
+}
+
+function savePushSubscriptions(map: Record<string, StoredPushSub>): void {
+  try {
+    fs.writeFileSync(PUSH_SUBS_FILE, JSON.stringify(map, null, 2), 'utf8');
+  } catch {
+    // Non-fatal persistence error
+  }
+}
 
 const INLINE_MEDIA_MIMES: Record<string, { type: 'image' | 'video' | 'audio'; ext: string }> = {
   'image/jpeg': { type: 'image', ext: '.jpg' },
@@ -115,6 +155,105 @@ async function bootstrap() {
   const app = express();
 
   app.use(express.json({ limit: '1mb' }));
+
+  // Web Push public key & authenticated subscription registration/sending
+  app.get('/api/push/vapid-key', (_req: Request, res: Response) => {
+    res.json({ publicKey: VAPID_PUBLIC_KEY, configured: PUSH_CONFIGURED });
+  });
+
+  app.post('/api/push/register', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'No autorizado.' });
+      return;
+    }
+    const { endpoint, keys } = (req.body || {}) as {
+      endpoint?: unknown;
+      keys?: { p256dh?: unknown; auth?: unknown };
+    };
+    if (
+      typeof endpoint !== 'string' ||
+      endpoint.length < 10 ||
+      endpoint.length > 1000 ||
+      !keys ||
+      typeof keys.p256dh !== 'string' ||
+      typeof keys.auth !== 'string'
+    ) {
+      res.status(400).json({ error: 'Suscripción push inválida.' });
+      return;
+    }
+
+    const subs = loadPushSubscriptions();
+    subs[uid] = {
+      uid,
+      endpoint,
+      keys: { p256dh: keys.p256dh, auth: keys.auth },
+      updatedAt: Date.now(),
+    };
+    savePushSubscriptions(subs);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/send', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const senderUid = req.uid;
+    if (!senderUid) {
+      res.status(401).json({ error: 'No autorizado.' });
+      return;
+    }
+    if (!PUSH_CONFIGURED) {
+      res.json({ sent: 0, configured: false });
+      return;
+    }
+
+    const { recipientIds, title, body, url, tag } = (req.body || {}) as {
+      recipientIds?: unknown;
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+    };
+
+    const targetIds = Array.isArray(recipientIds)
+      ? recipientIds.filter((id): id is string => typeof id === 'string' && id !== senderUid)
+      : [];
+
+    const subs = loadPushSubscriptions();
+    const targets = targetIds.length > 0
+      ? targetIds.map((id) => subs[id]).filter((s): s is StoredPushSub => Boolean(s))
+      : Object.values(subs).filter((s) => s.uid !== senderUid);
+
+    const payload = JSON.stringify({
+      title: typeof title === 'string' ? title.slice(0, 80) : 'By Oussama',
+      body: typeof body === 'string' ? body.slice(0, 180) : 'Nueva actividad en el círculo',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      url: typeof url === 'string' ? url.slice(0, 200) : '/',
+      tag: typeof tag === 'string' ? tag.slice(0, 60) : 'by-oussama-push',
+    });
+
+    let sent = 0;
+    let changed = false;
+    await Promise.all(
+      targets.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: sub.keys },
+            payload,
+          );
+          sent += 1;
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            delete subs[sub.uid];
+            changed = true;
+          }
+        }
+      }),
+    );
+
+    if (changed) savePushSubscriptions(subs);
+    res.json({ sent, configured: true });
+  });
 
   // Authenticated upload route supporting photos, videos, reels, audio, and any file
   app.post(

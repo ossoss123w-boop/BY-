@@ -1,15 +1,18 @@
 import {
+  Bell,
   Compass,
   Film,
   Heart,
   Home,
   LogOut,
   Menu,
+  MessageCircle,
   PlusSquare,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import { useState } from 'react';
+import { enableMobileNotifications } from '../lib/pushService';
 import type { Member, NavTab } from '../types/social';
 import { Avatar } from './Avatar';
 
@@ -21,6 +24,7 @@ interface LeftSidebarProps {
   onSignOut: () => void;
   currentMember: Member;
   unreadCount: number;
+  unreadMessagesCount: number;
 }
 
 export function LeftSidebar({
@@ -31,6 +35,7 @@ export function LeftSidebar({
   onSignOut,
   currentMember,
   unreadCount,
+  unreadMessagesCount,
 }: LeftSidebarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -43,6 +48,7 @@ export function LeftSidebar({
     { id: 'home', label: 'Inicio', icon: Home },
     { id: 'reels', label: 'Reels', icon: Film },
     { id: 'explore', label: 'Explorar', icon: Compass },
+    { id: 'messages', label: 'Mensajes', icon: MessageCircle, badge: unreadMessagesCount },
     { id: 'activity', label: 'Actividad', icon: Heart, badge: unreadCount },
   ];
 
@@ -134,7 +140,18 @@ export function LeftSidebar({
       {/* Bottom menu */}
       <div className="relative">
         {menuOpen && (
-          <div className="absolute bottom-14 left-0 w-56 bg-[#262626] border border-[#363636] rounded-xl shadow-2xl overflow-hidden py-1.5 z-50">
+          <div className="absolute bottom-14 left-0 w-60 bg-[#262626] border border-[#363636] rounded-xl shadow-2xl overflow-hidden py-1.5 z-50">
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void enableMobileNotifications(currentMember.uid);
+              }}
+              className="w-full px-4 py-3 text-left text-sm text-[#F5F5F5] hover:bg-[#363636] flex items-center gap-3 cursor-pointer"
+            >
+              <Bell className="w-4 h-4 text-[#0095F6]" />
+              <span>Activar notificaciones</span>
+            </button>
             <button
               type="button"
               onClick={() => {

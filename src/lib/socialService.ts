@@ -25,12 +25,17 @@ import {
 import {
   SCHEMA_LIMITS,
   type ActivityNotification,
+  type CallMode,
+  type CallStatus,
+  type ChatMessageKind,
   type Invite,
   type MediaItem,
   type MediaType,
   type Member,
   type Post,
+  type Story,
 } from '../types/social';
+import { dispatchBackgroundPush } from './pushService';
 
 export function sanitizeUsername(raw: string): string {
   const cleaned = raw
@@ -444,9 +449,32 @@ export async function createPost(params: {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+    void dispatchBackgroundPush({
+      title: `By Oussama · @${params.member.username}`,
+      body:
+        params.kind === 'reel'
+          ? `Subió un nuevo Reel${params.caption ? `: ${params.caption.slice(0, 80)}` : ''}`
+          : `Subió una nueva publicación${params.caption ? `: ${params.caption.slice(0, 80)}` : ''}`,
+      tag: `post_${postId}`,
+    });
     return postId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `posts/${postId}`);
+  }
+}
+
+export async function updatePost(
+  postId: string,
+  updates: { caption: string; location: string },
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'posts', postId), {
+      caption: updates.caption.trim().slice(0, SCHEMA_LIMITS.captionMax),
+      location: updates.location.trim().slice(0, SCHEMA_LIMITS.locationMax),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `posts/${postId}`);
   }
 }
 
@@ -489,6 +517,11 @@ export async function createStory(params: {
       createdAt: serverTimestamp(),
       expiresAt,
     });
+    void dispatchBackgroundPush({
+      title: `Nueva historia · @${params.member.username}`,
+      body: params.caption ? params.caption.slice(0, 100) : 'Subió una nueva historia al círculo',
+      tag: `story_${storyId}`,
+    });
     return storyId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `stories/${storyId}`);
@@ -526,6 +559,12 @@ async function sendNotification(params: {
       previewText: params.previewText.slice(0, SCHEMA_LIMITS.previewTextMax),
       read: false,
       createdAt: serverTimestamp(),
+    });
+    void dispatchBackgroundPush({
+      recipientIds: [params.recipientId],
+      title: `@${params.actor.username} en By Oussama`,
+      body: params.previewText.slice(0, SCHEMA_LIMITS.previewTextMax),
+      tag: `notif_${params.type}`,
     });
   } catch {
     // Non-critical notification failure should not block primary action
@@ -682,6 +721,115 @@ export async function deleteComment(postId: string, commentId: string): Promise<
   }
 }
 
+export async function addStoryComment(
+  story: Story,
+  member: Member,
+  text: string,
+): Promise<void> {
+  const cleanText = text.trim().slice(0, SCHEMA_LIMITS.commentMax);
+  if (!cleanText) return;
+
+  const commentId = generateId('scmt');
+  const commentRef = doc(db, 'stories', story.id, 'comments', commentId);
+
+  try {
+    await setDoc(commentRef, {
+      id: commentId,
+      storyId: story.id,
+      authorId: member.uid,
+      authorUsername: member.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      authorPhotoURL: (member.photoURL || '').slice(0, 500),
+      text: cleanText,
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+    });
+
+    const thumb = story.mediaType === 'image' ? story.mediaUrl : '';
+    void sendNotification({
+      recipientId: story.authorId,
+      actor: member,
+      type: 'comment',
+      postId: '',
+      postThumbUrl: thumb,
+      previewText: `Comentó tu historia: ${cleanText}`.slice(0, SCHEMA_LIMITS.previewTextMax),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `stories/${story.id}/comments/${commentId}`);
+  }
+}
+
+export async function deleteStoryComment(storyId: string, commentId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'stories', storyId, 'comments', commentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `stories/${storyId}/comments/${commentId}`);
+  }
+}
+
+export async function recordStoryView(story: Story, member: Member): Promise<void> {
+  if (!story.id || !member.uid || story.authorId === member.uid) return;
+  const viewRef = doc(db, 'stories', story.id, 'views', member.uid);
+  try {
+    const existing = await getDoc(viewRef);
+    if (existing.exists()) return;
+    await setDoc(viewRef, {
+      userId: member.uid,
+      username: member.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      photoURL: (member.photoURL || '').slice(0, 500),
+      visibility: 'circle',
+      viewedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical view tracking error should not interrupt story playback
+  }
+}
+
+export async function toggleStoryLike(
+  story: Story,
+  member: Member,
+  currentlyLiked: boolean,
+): Promise<void> {
+  const likeRef = doc(db, 'stories', story.id, 'likes', member.uid);
+  try {
+    if (currentlyLiked) {
+      await deleteDoc(likeRef);
+    } else {
+      await setDoc(likeRef, {
+        userId: member.uid,
+        visibility: 'circle',
+        createdAt: serverTimestamp(),
+      });
+      const thumb = story.mediaType === 'image' ? story.mediaUrl : '';
+      void sendNotification({
+        recipientId: story.authorId,
+        actor: member,
+        type: 'like',
+        postId: '',
+        postThumbUrl: thumb,
+        previewText: 'Le gustó tu historia ❤️',
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stories/${story.id}/likes/${member.uid}`);
+  }
+}
+
+export async function sendStoryReaction(
+  story: Story,
+  member: Member,
+  emoji: string,
+): Promise<void> {
+  const thumb = story.mediaType === 'image' ? story.mediaUrl : '';
+  await sendNotification({
+    recipientId: story.authorId,
+    actor: member,
+    type: 'comment',
+    postId: '',
+    postThumbUrl: thumb,
+    previewText: `Reaccionó ${emoji} a tu historia`.slice(0, SCHEMA_LIMITS.previewTextMax),
+  });
+}
+
 export async function toggleFollow(
   currentMember: Member,
   targetMember: Member,
@@ -789,3 +937,233 @@ export async function markNotificationsRead(notifs: ActivityNotification[]): Pro
     handleFirestoreError(err, OperationType.UPDATE, 'notifications');
   }
 }
+
+// ============================================================
+// Direct Chats, Voice Notes & Media Messages
+// ============================================================
+
+export function getDirectChatId(uidA: string, uidB: string): string {
+  return [uidA, uidB].sort().join('_');
+}
+
+export async function ensureDirectChat(
+  currentMember: Member,
+  otherMember: Member,
+): Promise<string> {
+  const chatId = getDirectChatId(currentMember.uid, otherMember.uid);
+  const chatRef = doc(db, 'chats', chatId);
+  try {
+    const existing = await getDoc(chatRef);
+    if (!existing.exists()) {
+      await setDoc(chatRef, {
+        id: chatId,
+        participants: [currentMember.uid, otherMember.uid].sort(),
+        lastMessageText: '',
+        lastMessageType: 'text',
+        lastSenderId: currentMember.uid,
+        unreadBy: [],
+        visibility: 'circle',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return chatId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}`);
+  }
+}
+
+export async function sendChatMessage(params: {
+  chatId: string;
+  sender: Member;
+  recipientUid: string;
+  kind: ChatMessageKind;
+  text?: string;
+  mediaUrl?: string;
+  mimeType?: string;
+  fileName?: string;
+  durationSec?: number;
+}): Promise<void> {
+  const cleanText = (params.text || '').trim().slice(0, SCHEMA_LIMITS.chatMessageMax);
+  const cleanUrl = (params.mediaUrl || '').trim().slice(0, 500);
+  if (params.kind === 'text' && !cleanText) return;
+
+  const messageId = generateId('msg');
+  const chatRef = doc(db, 'chats', params.chatId);
+  const msgRef = doc(db, 'chats', params.chatId, 'messages', messageId);
+
+  const previewSummary =
+    params.kind === 'audio'
+      ? '🎤 Nota de voz'
+      : params.kind === 'image'
+      ? '📷 Foto'
+      : params.kind === 'video'
+      ? '🎥 Vídeo'
+      : params.kind === 'file'
+      ? `📎 ${params.fileName || 'Archivo'}`
+      : params.kind === 'call'
+      ? cleanText || '📞 Llamada'
+      : cleanText;
+
+  try {
+    const existingChat = await getDoc(chatRef);
+    const batch = writeBatch(db);
+    if (!existingChat.exists()) {
+      batch.set(chatRef, {
+        id: params.chatId,
+        participants: [params.sender.uid, params.recipientUid].sort(),
+        lastMessageText: previewSummary.slice(0, 300),
+        lastMessageType: params.kind,
+        lastSenderId: params.sender.uid,
+        unreadBy: params.recipientUid !== params.sender.uid ? [params.recipientUid] : [],
+        visibility: 'circle',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(chatRef, {
+        lastMessageText: previewSummary.slice(0, 300),
+        lastMessageType: params.kind,
+        lastSenderId: params.sender.uid,
+        unreadBy: params.recipientUid !== params.sender.uid ? [params.recipientUid] : [],
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(msgRef, {
+      id: messageId,
+      chatId: params.chatId,
+      senderId: params.sender.uid,
+      senderUsername: params.sender.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      senderPhotoURL: (params.sender.photoURL || '').slice(0, 500),
+      kind: params.kind,
+      text: cleanText,
+      mediaUrl: cleanUrl,
+      mimeType: (params.mimeType || '').slice(0, 100),
+      fileName: (params.fileName || '').slice(0, SCHEMA_LIMITS.fileNameMax),
+      durationSec: Math.max(0, Math.min(3600, Math.round(params.durationSec || 0))),
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    if (params.recipientUid !== params.sender.uid) {
+      void dispatchBackgroundPush({
+        recipientIds: [params.recipientUid],
+        title: `Mensaje de @${params.sender.username}`,
+        body: previewSummary.slice(0, 140),
+        tag: `chat_${params.chatId}`,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `chats/${params.chatId}/messages/${messageId}`);
+  }
+}
+
+export async function markChatRead(chatId: string, uid: string, currentUnreadBy: string[]): Promise<void> {
+  if (!currentUnreadBy.includes(uid)) return;
+  try {
+    await updateDoc(doc(db, 'chats', chatId), {
+      unreadBy: currentUnreadBy.filter((id) => id !== uid),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical unread clear
+  }
+}
+
+export async function deleteChatMessage(chatId: string, messageId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'chats', chatId, 'messages', messageId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `chats/${chatId}/messages/${messageId}`);
+  }
+}
+
+// ============================================================
+// WebRTC Audio & Video Call Signaling
+// ============================================================
+
+export async function createCallSession(params: {
+  caller: Member;
+  callee: Member;
+  mode: CallMode;
+  offerSdp: string;
+}): Promise<string> {
+  const callId = generateId('call');
+  const chatId = getDirectChatId(params.caller.uid, params.callee.uid);
+  try {
+    await setDoc(doc(db, 'calls', callId), {
+      id: callId,
+      chatId,
+      callerId: params.caller.uid,
+      callerUsername: params.caller.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      callerPhotoURL: (params.caller.photoURL || '').slice(0, 500),
+      calleeId: params.callee.uid,
+      calleeUsername: params.callee.username.slice(0, SCHEMA_LIMITS.usernameMax),
+      calleePhotoURL: (params.callee.photoURL || '').slice(0, 500),
+      participants: [params.caller.uid, params.callee.uid],
+      mode: params.mode,
+      status: 'ringing',
+      offerSdp: params.offerSdp.slice(0, 30000),
+      answerSdp: '',
+      visibility: 'circle',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    void dispatchBackgroundPush({
+      recipientIds: [params.callee.uid],
+      title: params.mode === 'video' ? '📹 Videollamada entrante' : '📞 Llamada entrante',
+      body: `@${params.caller.username} te está llamando en By Oussama`,
+      tag: `call_${callId}`,
+    });
+
+    return callId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `calls/${callId}`);
+  }
+}
+
+export async function answerCallSession(callId: string, answerSdp: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      answerSdp: answerSdp.slice(0, 30000),
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `calls/${callId}`);
+  }
+}
+
+export async function updateCallStatus(callId: string, status: CallStatus): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if call doc was already cleaned up
+  }
+}
+
+export async function addCallIceCandidate(params: {
+  callId: string;
+  role: 'caller' | 'callee';
+  senderId: string;
+  candidateJson: string;
+}): Promise<void> {
+  const subcol = params.role === 'caller' ? 'callerCandidates' : 'calleeCandidates';
+  const candId = generateId('ice');
+  try {
+    await setDoc(doc(db, 'calls', params.callId, subcol, candId), {
+      senderId: params.senderId,
+      candidate: params.candidateJson.slice(0, 4000),
+    });
+  } catch {
+    // Ignore transient ICE candidate error after hangup
+  }
+}
+

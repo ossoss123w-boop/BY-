@@ -22,10 +22,12 @@ import {
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import type { Member, Post } from '../types/social';
 import { Avatar } from './Avatar';
+import { RichText } from './RichText';
 
 interface ReelsViewProps {
   reels: Post[];
   currentMember: Member;
+  members: Member[];
   followingIds: Set<string>;
   savedPostIds: Set<string>;
   onToggleFollow: (targetUid: string) => void;
@@ -37,6 +39,7 @@ interface ReelsViewProps {
 function ReelItem({
   reel,
   currentMember,
+  members,
   isFollowing,
   isSaved,
   onToggleFollow,
@@ -45,17 +48,19 @@ function ReelItem({
 }: {
   reel: Post;
   currentMember: Member;
+  members: Member[];
   isFollowing: boolean;
   isSaved: boolean;
   onToggleFollow: () => void;
   onOpenComments: () => void;
-  onOpenProfile: () => void;
+  onOpenProfile: (uid?: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [muted, setMuted] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [liked, setLiked] = useState(false);
   const [reposted, setReposted] = useState(false);
+  const [showHeartPop, setShowHeartPop] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -116,9 +121,21 @@ function ReelItem({
     }
   };
 
+  const handleDoubleTap = () => {
+    setShowHeartPop(true);
+    window.setTimeout(() => setShowHeartPop(false), 750);
+    if (!liked) {
+      setLiked(true);
+      void toggleLike(reel, currentMember, false).catch(() => setLiked(false));
+    }
+  };
+
   return (
     <div className="snap-start h-[calc(100vh-112px)] md:h-[calc(100vh-36px)] flex items-center justify-center py-2">
-      <div className="relative h-full w-full max-w-[410px] rounded-xl overflow-hidden bg-[#0D0D0D] border border-[#262626] flex items-center justify-center">
+      <div
+        onDoubleClick={handleDoubleTap}
+        className="relative h-full w-full max-w-[410px] rounded-xl overflow-hidden bg-[#0D0D0D] border border-[#262626] flex items-center justify-center select-none"
+      >
         {!resolvedMediaUrl ? (
           <div className="w-full h-full bg-[#121212] animate-pulse" />
         ) : media?.mediaType === 'video' ? (
@@ -182,6 +199,13 @@ function ReelItem({
           </div>
         )}
 
+        {/* Double-tap heart burst */}
+        {showHeartPop && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-30">
+            <Heart className="w-24 h-24 text-white fill-white drop-shadow-2xl animate-ig-heart-pop" />
+          </div>
+        )}
+
         {/* Bottom Scrim & Author Info */}
         <div className="absolute inset-x-0 bottom-0 p-4 pr-16 bg-gradient-to-t from-black/85 via-black/40 to-transparent space-y-2 pointer-events-none">
           <div className="flex items-center gap-2.5 pointer-events-auto">
@@ -189,11 +213,11 @@ function ReelItem({
               src={reel.authorPhotoURL}
               username={reel.authorUsername}
               size="sm"
-              onClick={onOpenProfile}
+              onClick={() => onOpenProfile()}
             />
             <button
               type="button"
-              onClick={onOpenProfile}
+              onClick={() => onOpenProfile()}
               className="text-sm font-semibold text-white hover:underline cursor-pointer"
             >
               {reel.authorUsername}
@@ -210,7 +234,13 @@ function ReelItem({
             )}
           </div>
           {reel.caption && (
-            <p className="text-sm text-white/95 line-clamp-3 leading-snug">{reel.caption}</p>
+            <p className="text-sm text-white/95 line-clamp-3 leading-snug pointer-events-auto">
+              <RichText
+                text={reel.caption}
+                members={members}
+                onOpenProfile={(uid) => onOpenProfile(uid)}
+              />
+            </p>
           )}
         </div>
 
@@ -285,6 +315,7 @@ function ReelItem({
 export function ReelsView({
   reels,
   currentMember,
+  members,
   followingIds,
   savedPostIds,
   onToggleFollow,
@@ -332,11 +363,12 @@ export function ReelsView({
               key={reel.id}
               reel={reel}
               currentMember={currentMember}
+              members={members}
               isFollowing={followingIds.has(reel.authorId)}
               isSaved={savedPostIds.has(reel.id)}
               onToggleFollow={() => onToggleFollow(reel.authorId)}
               onOpenComments={() => onOpenComments(reel)}
-              onOpenProfile={() => onOpenProfile(reel.authorId)}
+              onOpenProfile={(uid) => onOpenProfile(uid || reel.authorId)}
             />
           ))}
         </div>

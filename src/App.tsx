@@ -8,26 +8,38 @@ import {
   where,
 } from 'firebase/firestore';
 import { Camera, Film, ImagePlus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityView } from './components/ActivityView';
 import { AuthGate } from './components/AuthGate';
+import { CallModal, type OutgoingCallRequest } from './components/CallModal';
 import { CreateModal, type CreateMode } from './components/CreateModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExploreView } from './components/ExploreView';
 import { FriendsAdminModal } from './components/FriendsAdminModal';
 import { LeftSidebar } from './components/LeftSidebar';
+import { LikesModal } from './components/LikesModal';
+import { MessagesView } from './components/MessagesView';
 import { MobileBottomBar, MobileTopBar } from './components/MobileNav';
 import { PostCard } from './components/PostCard';
 import { PostDetailModal } from './components/PostDetailModal';
 import { ProfileView } from './components/ProfileView';
+import {
+  NotificationPermissionBanner,
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAControls';
 import { ReelsView } from './components/ReelsView';
 import { RightSidebar } from './components/RightSidebar';
 import { StoriesTray, type StoryGroup } from './components/StoriesTray';
 import { StoryViewerModal } from './components/StoryViewerModal';
 import { ADMIN_EMAIL, auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import { showSystemNotification } from './lib/pushService';
 import { bootstrapAdminMember, toggleFollow } from './lib/socialService';
 import type {
   ActivityNotification,
+  CallMode,
+  CallSession,
+  ChatThread,
   Member,
   NavTab,
   Post,
@@ -39,6 +51,7 @@ function ByOussamaApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
   const [currentMember, setCurrentMember] = useState<Member | null>(null);
+  const [memberLookupError, setMemberLookupError] = useState('');
 
   const [members, setMembers] = useState<Member[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -46,16 +59,23 @@ function ByOussamaApp() {
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
   const [savedPostIds, setSavedPostIds] = useState<Set<string>>(new Set());
   const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
+  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
+  const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [feedFilter, setFeedFilter] = useState<'for_you' | 'following'>('for_you');
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
+  const [chatTargetUid, setChatTargetUid] = useState<string | null>(null);
 
   const [createMode, setCreateMode] = useState<CreateMode | null>(null);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
+  const [likesPost, setLikesPost] = useState<Post | null>(null);
   const [storyViewerGroupIdx, setStoryViewerGroupIdx] = useState<number | null>(null);
   const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(new Set());
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+
+  const seenNotifEventKeysRef = useRef<Set<string>>(new Set());
 
   // 1. Auth Listener + Member Subscription
   useEffect(() => {
@@ -76,10 +96,12 @@ function ByOussamaApp() {
       }
 
       setBootstrapping(true);
+      setMemberLookupError('');
       const memberRef = doc(db, 'members', user.uid);
       unsubMember = onSnapshot(
         memberRef,
         async (snap) => {
+          setMemberLookupError('');
           if (snap.exists()) {
             setCurrentMember(snap.data() as Member);
             setBootstrapping(false);
@@ -97,6 +119,13 @@ function ByOussamaApp() {
         },
         (err) => {
           setBootstrapping(false);
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+            setMemberLookupError(
+              'Firestore bloqueó el acceso. Ve a Firebase Console (insta-399f7) → Firestore → Reglas, pega las reglas y pulsa Publicar.',
+            );
+            return;
+          }
           handleFirestoreError(err, OperationType.GET, `members/${user.uid}`);
         },
       );
@@ -113,6 +142,12 @@ function ByOussamaApp() {
   // 2. Circle Listeners (only attached when authenticated & verified member)
   useEffect(() => {
     if (!authReady || !currentUid) return;
+
+    let postsHydrated = false;
+    let storiesHydrated = false;
+    let notifsHydrated = false;
+    let chatsHydrated = false;
+    const chatUpdatedAtMap = new Map<string, number>();
 
     const unsubMembers = onSnapshot(
       query(collection(db, 'members'), where('visibility', '==', 'circle'), limit(100)),
@@ -132,6 +167,25 @@ function ByOussamaApp() {
               (b.createdAt?.toMillis?.() ?? Date.now()) -
               (a.createdAt?.toMillis?.() ?? Date.now()),
           );
+        if (postsHydrated) {
+          for (const change of snap.docChanges()) {
+            if (change.type === 'added') {
+              const p = change.doc.data() as Post;
+              if (p.authorId !== currentUid && !seenNotifEventKeysRef.current.has(`post_${p.id}`)) {
+                seenNotifEventKeysRef.current.add(`post_${p.id}`);
+                void showSystemNotification({
+                  title: `@${p.authorUsername} en By Oussama`,
+                  body:
+                    p.kind === 'reel'
+                      ? `Subió un nuevo Reel${p.caption ? `: ${p.caption.slice(0, 70)}` : ''}`
+                      : `Subió una publicación${p.caption ? `: ${p.caption.slice(0, 70)}` : ''}`,
+                  tag: `post_${p.id}`,
+                });
+              }
+            }
+          }
+        }
+        postsHydrated = true;
         setPosts(sorted);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'posts'),
@@ -149,6 +203,25 @@ function ByOussamaApp() {
               (a.createdAt?.toMillis?.() ?? Date.now()) -
               (b.createdAt?.toMillis?.() ?? Date.now()),
           );
+        if (storiesHydrated) {
+          for (const change of snap.docChanges()) {
+            if (change.type === 'added') {
+              const st = change.doc.data() as Story;
+              if (
+                st.authorId !== currentUid &&
+                !seenNotifEventKeysRef.current.has(`story_${st.id}`)
+              ) {
+                seenNotifEventKeysRef.current.add(`story_${st.id}`);
+                void showSystemNotification({
+                  title: `Nueva historia · @${st.authorUsername}`,
+                  body: st.caption ? st.caption.slice(0, 80) : 'Subió una historia nueva',
+                  tag: `story_${st.id}`,
+                });
+              }
+            }
+          }
+        }
+        storiesHydrated = true;
         setStories(active);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'stories'),
@@ -192,9 +265,107 @@ function ByOussamaApp() {
               (b.createdAt?.toMillis?.() ?? Date.now()) -
               (a.createdAt?.toMillis?.() ?? Date.now()),
           );
+        if (notifsHydrated) {
+          for (const change of snap.docChanges()) {
+            if (change.type === 'added') {
+              const n = change.doc.data() as ActivityNotification;
+              if (!n.read && !seenNotifEventKeysRef.current.has(`notif_${n.id}`)) {
+                seenNotifEventKeysRef.current.add(`notif_${n.id}`);
+                void showSystemNotification({
+                  title: `@${n.actorUsername} · By Oussama`,
+                  body: n.previewText || 'Interactuó contigo',
+                  tag: `notif_${n.id}`,
+                });
+              }
+            }
+          }
+        }
+        notifsHydrated = true;
         setNotifications(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
+    );
+
+    const unsubChats = onSnapshot(
+      query(
+        collection(db, 'chats'),
+        where('participants', 'array-contains', currentUid),
+        limit(80),
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as ChatThread)
+          .sort(
+            (a, b) =>
+              (b.updatedAt?.toMillis?.() ?? Date.now()) -
+              (a.updatedAt?.toMillis?.() ?? Date.now()),
+          );
+
+        if (chatsHydrated) {
+          for (const c of list) {
+            const updatedMs = c.updatedAt?.toMillis?.() ?? 0;
+            const prevMs = chatUpdatedAtMap.get(c.id) ?? 0;
+            if (
+              updatedMs > prevMs &&
+              c.lastSenderId !== currentUid &&
+              c.unreadBy.includes(currentUid) &&
+              c.lastMessageText
+            ) {
+              void showSystemNotification({
+                title: 'Nuevo mensaje en By Oussama',
+                body: c.lastMessageText,
+                tag: `chat_${c.id}`,
+              });
+            }
+            chatUpdatedAtMap.set(c.id, updatedMs);
+          }
+        } else {
+          for (const c of list) {
+            chatUpdatedAtMap.set(c.id, c.updatedAt?.toMillis?.() ?? 0);
+          }
+        }
+        chatsHydrated = true;
+        setChats(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'chats'),
+    );
+
+    const unsubCalls = onSnapshot(
+      query(
+        collection(db, 'calls'),
+        where('participants', 'array-contains', currentUid),
+        limit(15),
+      ),
+      (snap) => {
+        const now = Date.now();
+        const ringingForMe = snap.docs
+          .map((d) => d.data() as CallSession)
+          .filter(
+            (c) =>
+              c.calleeId === currentUid &&
+              c.status === 'ringing' &&
+              now - (c.createdAt?.toMillis?.() ?? now) < 90_000,
+          )
+          .sort(
+            (a, b) =>
+              (b.createdAt?.toMillis?.() ?? now) - (a.createdAt?.toMillis?.() ?? now),
+          );
+
+        const latest = ringingForMe[0] || null;
+        if (latest && !seenNotifEventKeysRef.current.has(`call_${latest.id}`)) {
+          seenNotifEventKeysRef.current.add(`call_${latest.id}`);
+          void showSystemNotification({
+            title:
+              latest.mode === 'video' ? '📹 Videollamada entrante' : '📞 Llamada entrante',
+            body: `@${latest.callerUsername} te está llamando`,
+            tag: `call_${latest.id}`,
+          });
+        }
+        setIncomingCall(latest);
+      },
+      () => {
+        // Non-fatal call listener error
+      },
     );
 
     return () => {
@@ -204,6 +375,8 @@ function ByOussamaApp() {
       unsubFollows();
       unsubSaves();
       unsubNotifs();
+      unsubChats();
+      unsubCalls();
     };
   }, [authReady, currentUid]);
 
@@ -249,14 +422,47 @@ function ByOussamaApp() {
     [notifications],
   );
 
-  const handleMarkStorySeen = useCallback((storyId: string) => {
-    setSeenStoryIds((prev) => {
-      if (prev.has(storyId)) return prev;
-      const next = new Set(prev);
-      next.add(storyId);
-      return next;
-    });
-  }, []);
+  const unreadMessagesCount = useMemo(
+    () => chats.filter((c) => currentUid && c.unreadBy.includes(currentUid)).length,
+    [chats, currentUid],
+  );
+
+  useEffect(() => {
+    if (!currentUid) return;
+    try {
+      const raw = localStorage.getItem(`byoussama_seen_${currentUid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          setSeenStoryIds(new Set(parsed));
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }, [currentUid]);
+
+  const handleMarkStorySeen = useCallback(
+    (storyId: string) => {
+      setSeenStoryIds((prev) => {
+        if (prev.has(storyId)) return prev;
+        const next = new Set(prev);
+        next.add(storyId);
+        if (currentUid) {
+          try {
+            localStorage.setItem(
+              `byoussama_seen_${currentUid}`,
+              JSON.stringify(Array.from(next).slice(-200)),
+            );
+          } catch {
+            // Ignore storage write errors
+          }
+        }
+        return next;
+      });
+    },
+    [currentUid],
+  );
 
   const openProfile = (uid: string) => {
     setViewedProfileUid(uid);
@@ -270,11 +476,21 @@ function ByOussamaApp() {
     void toggleFollow(currentMember, target, followingIds.has(targetUid));
   };
 
+  const handleOpenChatWithUid = (uid: string) => {
+    setChatTargetUid(uid);
+    setActiveTab('messages');
+  };
+
+  const handleStartCall = (target: Member, mode: CallMode) => {
+    setOutgoingCall({ target, mode });
+  };
+
   if (!authReady || bootstrapping || !currentMember) {
     return (
       <AuthGate
         firebaseUser={firebaseUser}
         bootstrapping={!authReady || bootstrapping}
+        permissionError={memberLookupError}
         onMemberJoined={(member) => setCurrentMember(member)}
       />
     );
@@ -286,6 +502,8 @@ function ByOussamaApp() {
 
   return (
     <div className="min-h-screen bg-black text-[#F5F5F5]">
+      <OfflineIndicator />
+
       {/* Left Navigation Rail / Sidebar (Desktop) */}
       <LeftSidebar
         activeTab={activeTab}
@@ -298,6 +516,7 @@ function ByOussamaApp() {
         onSignOut={() => void signOut(auth)}
         currentMember={currentMember}
         unreadCount={unreadCount}
+        unreadMessagesCount={unreadMessagesCount}
       />
 
       {/* Mobile Top Bar & Bottom Nav */}
@@ -309,6 +528,7 @@ function ByOussamaApp() {
         }}
         onOpenCreate={() => setCreateMode('post')}
         unreadCount={unreadCount}
+        unreadMessagesCount={unreadMessagesCount}
       />
 
       {/* Main Content Area offset for LeftSidebar */}
@@ -317,6 +537,8 @@ function ByOussamaApp() {
           <div className="max-w-[970px] mx-auto px-2 sm:px-4 pt-3 md:pt-5 flex justify-center gap-8">
             {/* Center Feed Column */}
             <div className="w-full max-w-[630px] space-y-2">
+              <PWAInstallButton />
+              <NotificationPermissionBanner uid={currentMember.uid} />
               {/* Top Tabs ("Para ti" | "Siguiendo") */}
               <div className="flex items-center gap-6 px-2 pb-2 border-b border-[#1A1A1A] max-w-[470px] mx-auto">
                 <button
@@ -396,11 +618,13 @@ function ByOussamaApp() {
                       key={post.id}
                       post={post}
                       currentMember={currentMember}
+                      members={members}
                       isFollowingAuthor={followingIds.has(post.authorId)}
                       isSaved={savedPostIds.has(post.id)}
                       hasAuthorStory={storyGroups.some((g) => g.authorId === post.authorId)}
                       onToggleFollowAuthor={() => handleToggleFollowByUid(post.authorId)}
                       onOpenComments={(p) => setSelectedPost(p)}
+                      onOpenLikes={(p) => setLikesPost(p)}
                       onOpenAuthorProfile={openProfile}
                       onOpenAuthorStory={(uid) => {
                         const idx = storyGroups.findIndex((g) => g.authorId === uid);
@@ -431,6 +655,7 @@ function ByOussamaApp() {
           <ReelsView
             reels={reels}
             currentMember={currentMember}
+            members={members}
             followingIds={followingIds}
             savedPostIds={savedPostIds}
             onToggleFollow={handleToggleFollowByUid}
@@ -450,6 +675,17 @@ function ByOussamaApp() {
               void toggleFollow(currentMember, friend, followingIds.has(friend.uid))
             }
             onOpenPost={(p) => setSelectedPost(p)}
+            onOpenProfile={openProfile}
+          />
+        )}
+
+        {activeTab === 'messages' && (
+          <MessagesView
+            currentMember={currentMember}
+            members={members}
+            chats={chats}
+            initialFriendUid={chatTargetUid}
+            onStartCall={handleStartCall}
             onOpenProfile={openProfile}
           />
         )}
@@ -474,6 +710,8 @@ function ByOussamaApp() {
             onOpenPost={(p) => setSelectedPost(p)}
             onOpenCreate={() => setCreateMode('post')}
             onOpenInvites={() => setInviteModalOpen(true)}
+            onOpenChat={handleOpenChatWithUid}
+            onStartCall={(target) => handleStartCall(target, 'audio')}
           />
         )}
       </main>
@@ -484,8 +722,8 @@ function ByOussamaApp() {
           if (tab === 'profile') setViewedProfileUid(currentMember.uid);
           setActiveTab(tab);
         }}
-        onOpenCreate={() => setCreateMode('post')}
         currentMember={currentMember}
+        unreadMessagesCount={unreadMessagesCount}
       />
 
       {/* Modals */}
@@ -505,9 +743,23 @@ function ByOussamaApp() {
         <PostDetailModal
           post={selectedPost}
           currentMember={currentMember}
+          members={members}
           isSaved={savedPostIds.has(selectedPost.id)}
           onClose={() => setSelectedPost(null)}
+          onOpenLikes={(p) => setLikesPost(p)}
           onOpenAuthorProfile={openProfile}
+        />
+      )}
+
+      {likesPost && (
+        <LikesModal
+          postId={likesPost.id}
+          members={members}
+          currentMember={currentMember}
+          followingIds={followingIds}
+          onToggleFollow={handleToggleFollowByUid}
+          onOpenProfile={openProfile}
+          onClose={() => setLikesPost(null)}
         />
       )}
 
@@ -517,6 +769,7 @@ function ByOussamaApp() {
           initialGroupIndex={storyViewerGroupIdx}
           currentMember={currentMember}
           onMarkSeen={handleMarkStorySeen}
+          onOpenProfile={openProfile}
           onClose={() => setStoryViewerGroupIdx(null)}
         />
       )}
@@ -527,6 +780,18 @@ function ByOussamaApp() {
           members={members}
           onClose={() => setInviteModalOpen(false)}
           onOpenProfile={openProfile}
+        />
+      )}
+
+      {(outgoingCall || incomingCall) && (
+        <CallModal
+          currentMember={currentMember}
+          outgoingRequest={outgoingCall}
+          incomingCall={outgoingCall ? null : incomingCall}
+          onClose={() => {
+            setOutgoingCall(null);
+            setIncomingCall(null);
+          }}
         />
       )}
     </div>

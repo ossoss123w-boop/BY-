@@ -17,12 +17,14 @@ import { SCHEMA_LIMITS, type Member } from '../types/social';
 interface AuthGateProps {
   firebaseUser: User | null;
   bootstrapping: boolean;
+  permissionError?: string;
   onMemberJoined: (member: Member) => void;
 }
 
 export function AuthGate({
   firebaseUser,
   bootstrapping,
+  permissionError,
   onMemberJoined,
 }: AuthGateProps) {
   const [identifier, setIdentifier] = useState('');
@@ -104,7 +106,17 @@ export function AuthGate({
       });
       onMemberJoined(member);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo crear tu perfil.');
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (
+        rawMsg.includes('Missing or insufficient permissions') ||
+        rawMsg.includes('permission-denied')
+      ) {
+        setError(
+          'Firestore bloqueó el acceso. Ve a Firebase Console (insta-399f7) → Firestore → Reglas, pega las reglas que te pasé y pulsa Publicar.',
+        );
+      } else {
+        setError(rawMsg || 'No se pudo crear tu perfil.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -143,7 +155,7 @@ export function AuthGate({
               By Oussama
             </h1>
             <p className="text-xs text-[#A8A8A8] leading-relaxed">
-              Red privada solo para Oussama y sus amigos. Fotos, vídeos, reels e historias sin chats.
+              Red privada solo para Oussama y sus amigos. Fotos, vídeos, reels, historias, chat, audios y llamadas.
             </p>
           </div>
 
@@ -293,8 +305,10 @@ export function AuthGate({
           {infoMsg && (
             <p className="text-xs text-[#00BA7C] text-center leading-relaxed">{infoMsg}</p>
           )}
-          {error && (
-            <p className="text-xs text-[#ED4956] text-center leading-relaxed">{error}</p>
+          {(error || permissionError) && (
+            <p className="text-xs text-[#ED4956] text-center leading-relaxed">
+              {error || permissionError}
+            </p>
           )}
         </div>
 

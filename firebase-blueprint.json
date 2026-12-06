@@ -380,6 +380,44 @@
         "expiresAt"
       ]
     },
+    "StoryComment": {
+      "title": "StoryComment",
+      "description": "Comment on a 24-hour story",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "storyId",
+        "authorId",
+        "authorUsername",
+        "authorPhotoURL",
+        "text",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "View record tracking which friend saw a story",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "photoURL", "visibility", "viewedAt"]
+    },
     "SavedPost": {
       "title": "SavedPost",
       "description": "Bookmarked post saved by a member",
@@ -488,6 +526,119 @@
         "visibility": { "type": "string", "enum": ["circle"] }
       },
       "required": ["index", "data", "visibility"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Private 1-on-1 direct message conversation inside the circle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call"] },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "unreadBy": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "participants",
+        "lastMessageText",
+        "lastMessageType",
+        "lastSenderId",
+        "unreadBy",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message, voice note, photo, video, file, or call log inside a private chat",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
+        "kind": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "fileName": { "type": "string", "maxLength": 120 },
+        "durationSec": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "chatId",
+        "senderId",
+        "senderUsername",
+        "senderPhotoURL",
+        "kind",
+        "text",
+        "mediaUrl",
+        "mimeType",
+        "fileName",
+        "durationSec",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "WebRTC voice or video call signaling session between two members",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "callerPhotoURL": { "type": "string", "maxLength": 500 },
+        "calleeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "calleePhotoURL": { "type": "string", "maxLength": 500 },
+        "participants": { "type": "array" },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "rejected", "missed"] },
+        "offerSdp": { "type": "string", "maxLength": 30000 },
+        "answerSdp": { "type": "string", "maxLength": 30000 },
+        "visibility": { "type": "string", "enum": ["circle"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "chatId",
+        "callerId",
+        "callerUsername",
+        "callerPhotoURL",
+        "calleeId",
+        "calleeUsername",
+        "calleePhotoURL",
+        "participants",
+        "mode",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate for peer connection negotiation",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidate": { "type": "string", "maxLength": 4000 }
+      },
+      "required": ["senderId", "candidate"]
     }
   },
   "firestore": {
@@ -501,7 +652,7 @@
     },
     "/members/{memberId}/private/{docId}": {
       "schema": { "$ref": "#/entities/MemberPrivate" },
-      "description": "Isolated PII (email) for each member"
+      "description": "Isolated PII (email) and private push subscription for each member"
     },
     "/members/{memberId}/saves/{postId}": {
       "schema": { "$ref": "#/entities/SavedPost" },
@@ -531,6 +682,18 @@
       "schema": { "$ref": "#/entities/Story" },
       "description": "24-hour stories inside the private circle"
     },
+    "/stories/{storyId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/StoryComment" },
+      "description": "Comments on 24-hour stories"
+    },
+    "/stories/{storyId}/views/{userId}": {
+      "schema": { "$ref": "#/entities/StoryView" },
+      "description": "Story view receipts showing who watched a story"
+    },
+    "/stories/{storyId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostInteraction" },
+      "description": "Likes on a 24-hour story"
+    },
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Activity notifications for circle members"
@@ -542,6 +705,26 @@
     "/media/{mediaId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/MediaChunk" },
       "description": "Media binary chunks stored in Firestore"
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Private 1-on-1 chat threads between circle members"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages and voice notes in a private chat"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "WebRTC audio and video call signaling sessions"
+    },
+    "/calls/{callId}/callerCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Caller ICE candidates"
+    },
+    "/calls/{callId}/calleeCandidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Callee ICE candidates"
     }
   }
 }
