@@ -40,6 +40,7 @@ import {
   type Story,
 } from '../types/social';
 import { dispatchBackgroundPush } from './pushService';
+import { getCachedMediaBlob, putCachedMediaBlob } from './mediaCache';
 
 export function sanitizeUsername(raw: string): string {
   const cleaned = raw
@@ -87,7 +88,7 @@ async function compressImageIfLarge(file: File): Promise<{ blob: Blob; mimeType:
   if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.type.includes('svg')) {
     return { blob: file, mimeType: file.type || 'application/octet-stream' };
   }
-  if (file.size <= 350 * 1024) {
+  if (file.size <= 180 * 1024) {
     return { blob: file, mimeType: file.type };
   }
   return new Promise((resolve) => {
@@ -115,16 +116,22 @@ async function compressImageIfLarge(file: File): Promise<{ blob: Blob; mimeType:
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
+
+      // Prefer WebP (~35% smaller than JPEG) when supported by browser canvas
+      const supportsWebp = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+      const targetMime = supportsWebp ? 'image/webp' : 'image/jpeg';
+      const targetQuality = supportsWebp ? 0.82 : 0.84;
+
       canvas.toBlob(
         (result) => {
           if (result && result.size < file.size) {
-            resolve({ blob: result, mimeType: 'image/jpeg' });
+            resolve({ blob: result, mimeType: targetMime });
           } else {
             resolve({ blob: file, mimeType: file.type });
           }
         },
-        'image/jpeg',
-        0.84,
+        targetMime,
+        targetQuality,
       );
     };
     img.onerror = () => {
@@ -153,6 +160,16 @@ function base64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+const resolvedMediaCache = new Map<string, Promise<string>>();
+const syncResolvedUrlCache = new Map<string, string>();
+const prefetchedHttpUrls = new Set<string>();
+
+export function getCachedMediaUrlSync(url?: string): string {
+  if (!url) return '';
+  if (!url.startsWith('fsmedia://')) return url;
+  return syncResolvedUrlCache.get(url) || '';
 }
 
 async function uploadFileToFirestoreChunks(
@@ -206,52 +223,128 @@ async function uploadFileToFirestoreChunks(
     handleFirestoreError(err, OperationType.CREATE, `media/${mediaId}`);
   }
 
+  // Warm local & IndexedDB cache immediately so the author doesn't re-download what they just uploaded
+  const mediaUrl = `fsmedia://${mediaId}`;
+  try {
+    const objectUrl = URL.createObjectURL(blob);
+    syncResolvedUrlCache.set(mediaUrl, objectUrl);
+    resolvedMediaCache.set(mediaUrl, Promise.resolve(objectUrl));
+    void putCachedMediaBlob(mediaId, blob);
+  } catch {
+    // Ignore local cache warm failure
+  }
+
   const safeName = (file.name || 'archivo')
     .replace(/[^\w.\-\s()áéíóúñÁÉÍÓÚÑ]/g, '_')
     .slice(0, SCHEMA_LIMITS.fileNameMax);
 
   return {
-    url: `fsmedia://${mediaId}`,
+    url: mediaUrl,
     mediaType: classifyClientMediaType(mimeType),
     mimeType: mimeType.slice(0, 100),
     fileName: safeName || 'archivo',
   };
 }
 
-const resolvedMediaCache = new Map<string, Promise<string>>();
-
 export function resolveMediaUrl(url: string): Promise<string> {
   if (!url || !url.startsWith('fsmedia://')) {
     return Promise.resolve(url);
+  }
+  const syncHit = syncResolvedUrlCache.get(url);
+  if (syncHit) {
+    return Promise.resolve(syncHit);
   }
   const existing = resolvedMediaCache.get(url);
   if (existing) return existing;
 
   const mediaId = url.slice('fsmedia://'.length);
   const promise = (async () => {
-    const metaSnap = await getDoc(doc(db, 'media', mediaId));
+    // 1. Try persistent IndexedDB cache first (instant ~1-3ms, zero Firestore reads)
+    const cachedBlob = await getCachedMediaBlob(mediaId);
+    if (cachedBlob) {
+      const cachedUrl = URL.createObjectURL(cachedBlob);
+      syncResolvedUrlCache.set(url, cachedUrl);
+      return cachedUrl;
+    }
+
+    // 2. Fetch metadata + chunks in parallel (1 network round trip instead of 2)
+    const [metaSnap, chunksSnap] = await Promise.all([
+      getDoc(doc(db, 'media', mediaId)),
+      getDocs(
+        query(
+          collection(db, 'media', mediaId, 'chunks'),
+          where('visibility', '==', 'circle'),
+          limit(700),
+        ),
+      ),
+    ]);
+
     if (!metaSnap.exists()) return '';
     const meta = metaSnap.data() as { mimeType?: string };
-    const chunksSnap = await getDocs(
-      query(
-        collection(db, 'media', mediaId, 'chunks'),
-        where('visibility', '==', 'circle'),
-        limit(700),
-      ),
-    );
     const ordered = chunksSnap.docs
       .map((d) => d.data() as { index: number; data: string })
       .sort((a, b) => a.index - b.index);
-    const fullBase64 = ordered.map((c) => c.data).join('');
-    const bytes = base64ToUint8Array(fullBase64);
-    const blob = new Blob([bytes.buffer as ArrayBuffer], {
+
+    if (ordered.length === 0) return '';
+
+    // Decode per-chunk without concatenating huge strings on main thread
+    const parts: BlobPart[] = ordered.map(
+      (chunk) => base64ToUint8Array(chunk.data).buffer as ArrayBuffer,
+    );
+    const blob = new Blob(parts, {
       type: meta.mimeType || 'application/octet-stream',
     });
-    return URL.createObjectURL(blob);
+
+    const objectUrl = URL.createObjectURL(blob);
+    syncResolvedUrlCache.set(url, objectUrl);
+    void putCachedMediaBlob(mediaId, blob);
+    return objectUrl;
   })().catch(() => '');
 
   resolvedMediaCache.set(url, promise);
   return promise;
+}
+
+export function prefetchMediaUrls(urls: string[], maxConcurrent = 4): void {
+  const queue = Array.from(new Set(urls.filter(Boolean))).filter((url) => {
+    if (url.startsWith('fsmedia://')) {
+      return !syncResolvedUrlCache.has(url) && !resolvedMediaCache.has(url);
+    }
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return !prefetchedHttpUrls.has(url);
+    }
+    return false;
+  });
+
+  if (queue.length === 0) return;
+
+  let cursor = 0;
+  const workerCount = Math.min(maxConcurrent, queue.length);
+
+  const runWorker = async () => {
+    while (cursor < queue.length) {
+      const idx = cursor++;
+      const url = queue[idx];
+      if (!url) continue;
+
+      if (url.startsWith('fsmedia://')) {
+        await resolveMediaUrl(url).catch(() => '');
+      } else if (typeof Image !== 'undefined') {
+        prefetchedHttpUrls.add(url);
+        await new Promise<void>((resolve) => {
+          const img = new Image();
+          img.decoding = 'async';
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+          img.src = url;
+        });
+      }
+    }
+  };
+
+  for (let w = 0; w < workerCount; w++) {
+    void runWorker();
+  }
 }
 
 export async function uploadFilesToServer(

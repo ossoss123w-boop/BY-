@@ -21,6 +21,7 @@ import {
   addComment,
   deletePost,
   formatRelativeTimeEs,
+  prefetchMediaUrls,
   toggleLike,
   toggleRepost,
   toggleSavePost,
@@ -44,6 +45,7 @@ interface PostCardProps {
   onOpenLikes: (post: Post) => void;
   onOpenAuthorProfile: (uid: string) => void;
   onOpenAuthorStory: (uid: string) => void;
+  priority?: boolean;
 }
 
 export function PostCard({
@@ -58,6 +60,7 @@ export function PostCard({
   onOpenLikes,
   onOpenAuthorProfile,
   onOpenAuthorStory,
+  priority = false,
 }: PostCardProps) {
   const [slideIndex, setSlideIndex] = useState(0);
   const [liked, setLiked] = useState(false);
@@ -95,6 +98,13 @@ export function PostCard({
       unsubRepost();
     };
   }, [currentMember.uid, post.id]);
+
+  useEffect(() => {
+    const nextSlide = post.mediaItems[slideIndex + 1];
+    if (nextSlide && nextSlide.mediaType === 'image') {
+      prefetchMediaUrls([nextSlide.url], 1);
+    }
+  }, [post.mediaItems, slideIndex]);
 
   const handleLike = async () => {
     if (likeInFlightRef.current) return;
@@ -313,6 +323,7 @@ export function PostCard({
             autoPlay={currentMedia.mediaType === 'video'}
             onDoubleTap={handleDoubleTap}
             showHeartPop={showHeartPop}
+            priority={priority}
           />
         )}
 

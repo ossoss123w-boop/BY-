@@ -40,6 +40,8 @@ export function Avatar({
         <img
           src={resolvedSrc}
           alt={username}
+          loading="eager"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className="w-full h-full object-cover"

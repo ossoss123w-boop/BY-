@@ -10,6 +10,7 @@ interface MediaRendererProps {
   onDoubleTap?: () => void;
   showHeartPop?: boolean;
   compact?: boolean;
+  priority?: boolean;
 }
 
 export function MediaRenderer({
@@ -19,6 +20,7 @@ export function MediaRenderer({
   onDoubleTap,
   showHeartPop = false,
   compact = false,
+  priority = false,
 }: MediaRendererProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTapAtRef = useRef(0);
@@ -101,9 +103,11 @@ export function MediaRenderer({
           src={resolvedUrl}
           alt={item.fileName}
           referrerPolicy="no-referrer"
+          decoding="async"
+          fetchPriority={priority ? 'high' : 'auto'}
           onError={() => setImgFailed(true)}
           className="w-full h-full object-cover"
-          loading="lazy"
+          loading={priority ? 'eager' : 'lazy'}
         />
       ) : item.mediaType === 'video' ? (
         <>
@@ -112,6 +116,7 @@ export function MediaRenderer({
             src={resolvedUrl}
             loop
             playsInline
+            preload={priority ? 'auto' : 'metadata'}
             muted={muted}
             onClick={togglePlay}
             className="w-full h-full object-cover cursor-pointer"

@@ -35,7 +35,7 @@ import { StoriesTray, type StoryGroup } from './components/StoriesTray';
 import { StoryViewerModal } from './components/StoryViewerModal';
 import { ADMIN_EMAIL, auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import { showSystemNotification } from './lib/pushService';
-import { bootstrapAdminMember, toggleFollow } from './lib/socialService';
+import { bootstrapAdminMember, prefetchMediaUrls, toggleFollow } from './lib/socialService';
 import type {
   ActivityNotification,
   CallMode,
@@ -83,8 +83,10 @@ function ByOussamaApp() {
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
 
   const seenNotifEventKeysRef = useRef<Set<string>>(new Set());
+  const [visibleFeedCount, setVisibleFeedCount] = useState(12);
+  const feedSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // 1. Auth Listener + Member Subscription
+  // 1. Auth Listener + Member Subscription (with instant cached profile hydration)
   useEffect(() => {
     let unsubMember: (() => void) | undefined;
 
@@ -102,7 +104,25 @@ function ByOussamaApp() {
         return;
       }
 
-      setBootstrapping(true);
+      const cacheKey = `byoussama_member_v1_${user.uid}`;
+      let hydratedFromCache = false;
+      try {
+        const rawCached = localStorage.getItem(cacheKey);
+        if (rawCached) {
+          const parsed = JSON.parse(rawCached) as Member;
+          if (parsed && parsed.uid === user.uid) {
+            setCurrentMember(parsed);
+            setBootstrapping(false);
+            hydratedFromCache = true;
+          }
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+
+      if (!hydratedFromCache) {
+        setBootstrapping(true);
+      }
       setMemberLookupError('');
       const memberRef = doc(db, 'members', user.uid);
       unsubMember = onSnapshot(
@@ -110,16 +130,32 @@ function ByOussamaApp() {
         async (snap) => {
           setMemberLookupError('');
           if (snap.exists()) {
-            setCurrentMember(snap.data() as Member);
+            const memberData = snap.data() as Member;
+            setCurrentMember(memberData);
+            try {
+              localStorage.setItem(cacheKey, JSON.stringify(memberData));
+            } catch {
+              // Ignore quota errors
+            }
             setBootstrapping(false);
           } else if (user.email === ADMIN_EMAIL && user.emailVerified) {
             try {
               const adminMember = await bootstrapAdminMember(user);
               setCurrentMember(adminMember);
+              try {
+                localStorage.setItem(cacheKey, JSON.stringify(adminMember));
+              } catch {
+                // Ignore quota errors
+              }
             } finally {
               setBootstrapping(false);
             }
           } else {
+            try {
+              localStorage.removeItem(cacheKey);
+            } catch {
+              // Ignore storage cleanup error
+            }
             setCurrentMember(null);
             setBootstrapping(false);
           }
@@ -461,6 +497,54 @@ function ByOussamaApp() {
     );
   }, [currentMember?.uid, feedFilter, followingIds, posts]);
 
+  const visibleFeedPosts = useMemo(
+    () => feedPosts.slice(0, visibleFeedCount),
+    [feedPosts, visibleFeedCount],
+  );
+
+  // Background prefetch of avatars, story images, and feed photos so scrolling & viewing feel instant
+  useEffect(() => {
+    if (!currentUid) return;
+    const priorityUrls: string[] = [];
+
+    if (currentMember?.photoURL) priorityUrls.push(currentMember.photoURL);
+    for (const m of members.slice(0, 20)) {
+      if (m.photoURL) priorityUrls.push(m.photoURL);
+    }
+    for (const st of stories.slice(0, 12)) {
+      if (st.authorPhotoURL) priorityUrls.push(st.authorPhotoURL);
+      if (st.mediaType === 'image' && st.mediaUrl) priorityUrls.push(st.mediaUrl);
+    }
+    for (const p of feedPosts.slice(0, 14)) {
+      if (p.authorPhotoURL) priorityUrls.push(p.authorPhotoURL);
+      const firstMedia = p.mediaItems[0];
+      if (firstMedia?.mediaType === 'image' && firstMedia.url) {
+        priorityUrls.push(firstMedia.url);
+      }
+    }
+
+    prefetchMediaUrls(priorityUrls, 4);
+  }, [currentMember?.photoURL, currentUid, feedPosts, members, stories]);
+
+  useEffect(() => {
+    setVisibleFeedCount(12);
+  }, [feedFilter]);
+
+  useEffect(() => {
+    const sentinel = feedSentinelRef.current;
+    if (!sentinel || visibleFeedCount >= feedPosts.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleFeedCount((c) => Math.min(feedPosts.length, c + 12));
+        }
+      },
+      { rootMargin: '500px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [feedPosts.length, visibleFeedCount]);
+
   const reels = useMemo(() => {
     const explicitReels = posts.filter((p) => p.kind === 'reel');
     if (explicitReels.length > 0) return explicitReels;
@@ -703,25 +787,41 @@ function ByOussamaApp() {
                     </div>
                   </div>
                 ) : (
-                  feedPosts.map((post) => (
-                    <PostCard
-                      key={post.id}
-                      post={post}
-                      currentMember={currentMember}
-                      members={members}
-                      isFollowingAuthor={followingIds.has(post.authorId)}
-                      isSaved={savedPostIds.has(post.id)}
-                      hasAuthorStory={storyGroups.some((g) => g.authorId === post.authorId)}
-                      onToggleFollowAuthor={() => handleToggleFollowByUid(post.authorId)}
-                      onOpenComments={(p) => setSelectedPost(p)}
-                      onOpenLikes={(p) => setLikesPost(p)}
-                      onOpenAuthorProfile={openProfile}
-                      onOpenAuthorStory={(uid) => {
-                        const idx = storyGroups.findIndex((g) => g.authorId === uid);
-                        if (idx !== -1) setStoryViewerGroupIdx(idx);
-                      }}
-                    />
-                  ))
+                  <>
+                    {visibleFeedPosts.map((post, idx) => (
+                      <PostCard
+                        key={post.id}
+                        post={post}
+                        currentMember={currentMember}
+                        members={members}
+                        isFollowingAuthor={followingIds.has(post.authorId)}
+                        isSaved={savedPostIds.has(post.id)}
+                        hasAuthorStory={storyGroups.some((g) => g.authorId === post.authorId)}
+                        onToggleFollowAuthor={() => handleToggleFollowByUid(post.authorId)}
+                        onOpenComments={(p) => setSelectedPost(p)}
+                        onOpenLikes={(p) => setLikesPost(p)}
+                        onOpenAuthorProfile={openProfile}
+                        onOpenAuthorStory={(uid) => {
+                          const storyIdx = storyGroups.findIndex((g) => g.authorId === uid);
+                          if (storyIdx !== -1) setStoryViewerGroupIdx(storyIdx);
+                        }}
+                        priority={idx < 3}
+                      />
+                    ))}
+                    {visibleFeedCount < feedPosts.length && (
+                      <div ref={feedSentinelRef} className="h-12 flex items-center justify-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleFeedCount((c) => Math.min(feedPosts.length, c + 12))
+                          }
+                          className="px-4 py-1.5 rounded-lg bg-[#1A1A1A] hover:bg-[#262626] text-xs font-medium text-[#A8A8A8] cursor-pointer"
+                        >
+                          Cargar más publicaciones
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
