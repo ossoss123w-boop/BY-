@@ -57,8 +57,30 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:openrelay.metered.ca:80' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
+  iceCandidatePoolSize: 4,
 };
 
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👏'];
@@ -181,7 +203,16 @@ function StageTileVideo({
     el.addEventListener('playing', checkFrame);
     el.addEventListener('resize', checkFrame);
     tile.stream.addEventListener('addtrack', handleAddTrack);
+    const framePoll = window.setInterval(() => {
+      if (el.videoWidth > 0 && el.videoHeight > 0) {
+        setHasVideoFrame(true);
+      } else if (el.paused && tile.stream && tile.stream.getTracks().length > 0) {
+        playVideo();
+      }
+    }, 500);
+
     return () => {
+      window.clearInterval(framePoll);
       el.removeEventListener('loadedmetadata', checkFrame);
       el.removeEventListener('loadeddata', checkFrame);
       el.removeEventListener('canplay', checkFrame);
@@ -195,9 +226,9 @@ function StageTileVideo({
     tile.mediaMode === 'screen' || isPinned || fitContain;
   const mirrorSelfCam =
     tile.isSelf && tile.mediaMode === 'camera' && facingMode === 'user';
+  const isExplicitCamOff = tile.cameraOff || tile.mediaMode === 'audio';
   const showAvatarOverlay =
-    tile.cameraOff ||
-    tile.mediaMode === 'audio' ||
+    isExplicitCamOff ||
     !tile.stream ||
     (!hasVideoFrame && tile.mediaMode === 'camera');
 
@@ -223,7 +254,11 @@ function StageTileVideo({
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#121212] gap-2 p-3">
           <Avatar src={tile.photoURL} username={tile.username} size={isMultiStage ? 'lg' : 'xl'} />
           <p className="text-[11px] text-[#A8A8A8] text-center">
-            {tile.stream ? 'Cámara apagada (audio)' : 'Conectando...'}
+            {isExplicitCamOff
+              ? 'Cámara apagada (audio)'
+              : tile.stream
+              ? 'Conectando vídeo...'
+              : 'Conectando...'}
           </p>
         </div>
       )}
@@ -352,12 +387,15 @@ export function LiveRoomModal({
 
   const [joinAttempt, setJoinAttempt] = useState(0);
   const [connectingSlow, setConnectingSlow] = useState(false);
+  const [meshRetryTick, setMeshRetryTick] = useState(0);
+  const senderRetryCountsRef = useRef<Map<string, number>>(new Map());
 
-  // Outgoing sender WebRTC connections keyed by streamId (`${senderUid}__${receiverPeerId}`)
+  // Outgoing sender WebRTC connections keyed by pairKey (`${senderUid}__${receiverPeerId}`)
   const senderPcsRef = useRef<
     Map<
       string,
       {
+        streamId: string;
         pc: RTCPeerConnection;
         answerApplied: boolean;
         streamDocReady: boolean;
@@ -525,11 +563,11 @@ export function LiveRoomModal({
 
   const stopOutgoingSenderPcs = useCallback(() => {
     const liveId = activeLiveIdRef.current;
-    senderPcsRef.current.forEach((entry, streamId) => {
+    senderPcsRef.current.forEach((entry) => {
       entry.unsubIce?.();
       entry.pc.close();
       if (liveId) {
-        void deleteLiveStream(liveId, streamId);
+        void deleteLiveStream(liveId, entry.streamId);
       }
     });
     senderPcsRef.current.clear();
@@ -1263,14 +1301,16 @@ export function LiveRoomModal({
       targets.push({ uid: liveData.hostId, peerId: 'host' });
     }
 
-    const activeStreamIds = new Set<string>();
+    const activePairKeys = new Set<string>();
     const stream = localStreamRef.current;
 
     for (const target of targets) {
-      const streamId = buildLiveStreamId(currentMember.uid, target.peerId);
-      activeStreamIds.add(streamId);
+      const pairKey = buildLiveStreamId(currentMember.uid, target.peerId);
+      activePairKeys.add(pairKey);
 
-      if (!senderPcsRef.current.has(streamId)) {
+      if (!senderPcsRef.current.has(pairKey)) {
+        const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+        const streamId = buildLiveStreamId(currentMember.uid, target.peerId, nonce);
         const pc = new RTCPeerConnection(RTC_CONFIG);
 
         const videoTrack = stream?.getVideoTracks()[0] || null;
@@ -1300,6 +1340,7 @@ export function LiveRoomModal({
         }
 
         const entry = {
+          streamId,
           pc,
           answerApplied: false,
           streamDocReady: false,
@@ -1308,7 +1349,7 @@ export function LiveRoomModal({
           addedIceIds: new Set<string>(),
           unsubIce: undefined as (() => void) | undefined,
         };
-        senderPcsRef.current.set(streamId, entry);
+        senderPcsRef.current.set(pairKey, entry);
 
         pc.onicecandidate = (event) => {
           if (!event.candidate) return;
@@ -1326,11 +1367,33 @@ export function LiveRoomModal({
           });
         };
 
+        const scheduleSenderRecover = () => {
+          entry.unsubIce?.();
+          pc.close();
+          if (senderPcsRef.current.get(pairKey) === entry) {
+            senderPcsRef.current.delete(pairKey);
+            void deleteLiveStream(activeLiveId, streamId);
+            const attempts = senderRetryCountsRef.current.get(pairKey) || 0;
+            if (attempts < 4) {
+              senderRetryCountsRef.current.set(pairKey, attempts + 1);
+              window.setTimeout(() => {
+                setMeshRetryTick((t) => t + 1);
+              }, 1200 + attempts * 800);
+            }
+          }
+        };
+
         pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
-            entry.unsubIce?.();
-            pc.close();
-            senderPcsRef.current.delete(streamId);
+          if (pc.connectionState === 'connected') {
+            senderRetryCountsRef.current.set(pairKey, 0);
+          } else if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+            scheduleSenderRecover();
+          }
+        };
+
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'failed') {
+            scheduleSenderRecover();
           }
         };
 
@@ -1348,7 +1411,7 @@ export function LiveRoomModal({
               offerSdp: JSON.stringify(offer),
             });
 
-            if (pc.signalingState === 'closed' || !senderPcsRef.current.has(streamId)) {
+            if (pc.signalingState === 'closed' || senderPcsRef.current.get(pairKey) !== entry) {
               return;
             }
 
@@ -1401,12 +1464,12 @@ export function LiveRoomModal({
     }
 
     // Close & clean up streams for peers that left
-    senderPcsRef.current.forEach((entry, sid) => {
-      if (!activeStreamIds.has(sid)) {
+    senderPcsRef.current.forEach((entry, pairKey) => {
+      if (!activePairKeys.has(pairKey)) {
         entry.unsubIce?.();
         entry.pc.close();
-        senderPcsRef.current.delete(sid);
-        void deleteLiveStream(activeLiveId, sid);
+        senderPcsRef.current.delete(pairKey);
+        void deleteLiveStream(activeLiveId, entry.streamId);
       }
     });
   }, [
@@ -1416,6 +1479,7 @@ export function LiveRoomModal({
     currentMember.uid,
     isHost,
     liveData?.hostId,
+    meshRetryTick,
     myPeerIdState,
   ]);
 
@@ -1439,7 +1503,18 @@ export function LiveRoomModal({
 
           // 1. Outgoing stream: apply receiver's answerSdp
           if (link.senderId === currentMember.uid && link.senderPeerId === myPeerIdState) {
-            const senderEntry = senderPcsRef.current.get(link.id);
+            let senderEntry: {
+              streamId: string;
+              pc: RTCPeerConnection;
+              answerApplied: boolean;
+              pendingIce: RTCIceCandidateInit[];
+            } | undefined;
+            for (const entry of senderPcsRef.current.values()) {
+              if (entry.streamId === link.id) {
+                senderEntry = entry;
+                break;
+              }
+            }
             if (senderEntry && link.answerSdp && !senderEntry.answerApplied) {
               senderEntry.answerApplied = true;
               void (async () => {

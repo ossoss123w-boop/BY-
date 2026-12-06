@@ -1494,7 +1494,7 @@ export async function joinLiveAsViewer(params: {
   liveId: string;
   viewer: Member;
 }): Promise<string> {
-  const peerId = `${params.viewer.uid}_${generateId('p')}`.slice(0, 120);
+  const peerId = `${params.viewer.uid}_p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 96);
   try {
     await setDoc(doc(db, 'lives', params.liveId, 'peers', peerId), {
       id: peerId,
@@ -1634,8 +1634,14 @@ export async function addLiveIceCandidate(params: {
   }
 }
 
-export function buildLiveStreamId(senderUid: string, receiverPeerId: string): string {
-  return `${senderUid}__${receiverPeerId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+export function buildLiveStreamId(
+  senderUid: string,
+  receiverPeerId: string,
+  suffix?: string,
+): string {
+  const base = `${senderUid}__${receiverPeerId}`;
+  const raw = suffix ? `${base}__${suffix}` : base;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
 export async function upsertLiveStreamOffer(params: {
