@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import webpush from 'web-push';
+import { sendNotification, setVapidDetails } from 'web-push';
 
 dotenv.config();
 
@@ -32,7 +32,7 @@ const PUSH_CONFIGURED = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 
 if (PUSH_CONFIGURED) {
   try {
-    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+    setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   } catch (err) {
     console.warn('Invalid VAPID configuration:', err);
   }
@@ -236,7 +236,7 @@ async function bootstrap() {
     await Promise.all(
       targets.map(async (sub) => {
         try {
-          await webpush.sendNotification(
+          await sendNotification(
             { endpoint: sub.endpoint, keys: sub.keys },
             payload,
           );
