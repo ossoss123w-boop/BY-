@@ -11,7 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
   formatRelativeTimeEs,
@@ -32,6 +32,7 @@ interface ReelsViewProps {
   savedPostIds: Set<string>;
   onToggleFollow: (targetUid: string) => void;
   onOpenComments: (post: Post) => void;
+  onOpenLikes?: (post: Post) => void;
   onOpenProfile: (uid: string) => void;
   onOpenCreateReel: () => void;
 }
@@ -44,6 +45,7 @@ function ReelItem({
   isSaved,
   onToggleFollow,
   onOpenComments,
+  onOpenLikes,
   onOpenProfile,
 }: {
   reel: Post;
@@ -53,9 +55,11 @@ function ReelItem({
   isSaved: boolean;
   onToggleFollow: () => void;
   onOpenComments: () => void;
+  onOpenLikes?: () => void;
   onOpenProfile: (uid?: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastTapAtRef = useRef(0);
   const [muted, setMuted] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [liked, setLiked] = useState(false);
@@ -63,20 +67,19 @@ function ReelItem({
   const [showHeartPop, setShowHeartPop] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      const [likeSnap, repostSnap] = await Promise.all([
-        getDoc(doc(db, 'posts', reel.id, 'likes', currentMember.uid)),
-        getDoc(doc(db, 'posts', reel.id, 'reposts', currentMember.uid)),
-      ]);
-      if (active) {
-        setLiked(likeSnap.exists());
-        setReposted(repostSnap.exists());
-      }
-    };
-    void load();
+    const unsubLike = onSnapshot(
+      doc(db, 'posts', reel.id, 'likes', currentMember.uid),
+      (snap) => setLiked(snap.exists()),
+      () => {},
+    );
+    const unsubRepost = onSnapshot(
+      doc(db, 'posts', reel.id, 'reposts', currentMember.uid),
+      (snap) => setReposted(snap.exists()),
+      () => {},
+    );
     return () => {
-      active = false;
+      unsubLike();
+      unsubRepost();
     };
   }, [currentMember.uid, reel.id]);
 
@@ -126,7 +129,19 @@ function ReelItem({
     window.setTimeout(() => setShowHeartPop(false), 750);
     if (!liked) {
       setLiked(true);
-      void toggleLike(reel, currentMember, false).catch(() => setLiked(false));
+      void toggleLike(reel, currentMember, false)
+        .then((next) => setLiked(next))
+        .catch(() => setLiked(false));
+    }
+  };
+
+  const handleTouchTap = () => {
+    const now = Date.now();
+    if (now - lastTapAtRef.current < 320) {
+      lastTapAtRef.current = 0;
+      handleDoubleTap();
+    } else {
+      lastTapAtRef.current = now;
     }
   };
 
@@ -134,6 +149,7 @@ function ReelItem({
     <div className="snap-start h-[calc(100vh-112px)] md:h-[calc(100vh-36px)] flex items-center justify-center py-2">
       <div
         onDoubleClick={handleDoubleTap}
+        onTouchEnd={handleTouchTap}
         className="relative h-full w-full max-w-[410px] rounded-xl overflow-hidden bg-[#0D0D0D] border border-[#262626] flex items-center justify-center select-none"
       >
         {!resolvedMediaUrl ? (
@@ -246,22 +262,36 @@ function ReelItem({
 
         {/* Right Vertical Action Rail */}
         <div className="absolute right-3 bottom-5 z-20 flex flex-col items-center gap-4">
-          <button
-            type="button"
-            onClick={async () => {
-              const prev = liked;
-              setLiked(!prev);
-              await toggleLike(reel, currentMember, prev).catch(() => setLiked(prev));
-            }}
-            className="flex flex-col items-center gap-1 text-white cursor-pointer"
-          >
-            <Heart
-              className={`w-7 h-7 drop-shadow ${
-                liked ? 'fill-[#FF3040] text-[#FF3040]' : ''
-              }`}
-            />
-            <span className="text-xs font-semibold tabular-nums">{reel.likesCount}</span>
-          </button>
+          <div className="flex flex-col items-center gap-1 text-white">
+            <button
+              type="button"
+              onClick={async () => {
+                const prev = liked;
+                setLiked(!prev);
+                try {
+                  const next = await toggleLike(reel, currentMember, prev);
+                  setLiked(next);
+                } catch {
+                  setLiked(prev);
+                }
+              }}
+              className="cursor-pointer"
+              aria-label={liked ? 'Quitar me gusta' : 'Me gusta'}
+            >
+              <Heart
+                className={`w-7 h-7 drop-shadow ${
+                  liked ? 'fill-[#FF3040] text-[#FF3040]' : ''
+                }`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLikes?.()}
+              className="text-xs font-semibold tabular-nums hover:underline cursor-pointer"
+            >
+              {reel.likesCount}
+            </button>
+          </div>
 
           <button
             type="button"
@@ -320,6 +350,7 @@ export function ReelsView({
   savedPostIds,
   onToggleFollow,
   onOpenComments,
+  onOpenLikes,
   onOpenProfile,
   onOpenCreateReel,
 }: ReelsViewProps) {
@@ -368,6 +399,7 @@ export function ReelsView({
               isSaved={savedPostIds.has(reel.id)}
               onToggleFollow={() => onToggleFollow(reel.authorId)}
               onOpenComments={() => onOpenComments(reel)}
+              onOpenLikes={onOpenLikes ? () => onOpenLikes(reel) : undefined}
               onOpenProfile={(uid) => onOpenProfile(uid || reel.authorId)}
             />
           ))}

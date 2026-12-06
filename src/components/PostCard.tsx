@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
   addComment,
@@ -74,24 +74,19 @@ export function PostCard({
   const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    const checkInteractions = async () => {
-      try {
-        const [likeSnap, repostSnap] = await Promise.all([
-          getDoc(doc(db, 'posts', post.id, 'likes', currentMember.uid)),
-          getDoc(doc(db, 'posts', post.id, 'reposts', currentMember.uid)),
-        ]);
-        if (active) {
-          setLiked(likeSnap.exists());
-          setReposted(repostSnap.exists());
-        }
-      } catch {
-        // Ignore transient lookup errors
-      }
-    };
-    void checkInteractions();
+    const unsubLike = onSnapshot(
+      doc(db, 'posts', post.id, 'likes', currentMember.uid),
+      (snap) => setLiked(snap.exists()),
+      () => {},
+    );
+    const unsubRepost = onSnapshot(
+      doc(db, 'posts', post.id, 'reposts', currentMember.uid),
+      (snap) => setReposted(snap.exists()),
+      () => {},
+    );
     return () => {
-      active = false;
+      unsubLike();
+      unsubRepost();
     };
   }, [currentMember.uid, post.id]);
 
@@ -99,7 +94,8 @@ export function PostCard({
     const prev = liked;
     setLiked(!prev);
     try {
-      await toggleLike(post, currentMember, prev);
+      const next = await toggleLike(post, currentMember, prev);
+      setLiked(next);
     } catch {
       setLiked(prev);
     }
@@ -117,7 +113,8 @@ export function PostCard({
     const prev = reposted;
     setReposted(!prev);
     try {
-      await toggleRepost(post, currentMember, prev);
+      const next = await toggleRepost(post, currentMember, prev);
+      setReposted(next);
     } catch {
       setReposted(prev);
     }

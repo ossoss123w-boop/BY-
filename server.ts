@@ -118,7 +118,7 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100 MB max per uploaded file
+    fileSize: 300 * 1024 * 1024, // 300 MB max per uploaded file
     files: 10,
   },
 });
@@ -325,7 +325,7 @@ async function bootstrap() {
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        res.status(413).json({ error: 'El archivo supera el límite de 100 MB.' });
+        res.status(413).json({ error: 'El archivo supera el límite de 300 MB.' });
         return;
       }
       res.status(400).json({ error: err.message });

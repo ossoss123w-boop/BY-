@@ -257,7 +257,7 @@ service cloud.firestore {
         data.id == expectedId &&
         data.authorId is string && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
-        data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 30 &&
+        data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 650 &&
         data.visibility == 'circle' &&
         data.createdAt is timestamp;
     }
@@ -265,7 +265,7 @@ service cloud.firestore {
     function isValidMediaChunk(data) {
       return data.keys().hasAll(['index', 'data', 'visibility']) &&
         data.keys().hasOnly(['index', 'data', 'visibility']) &&
-        data.index is int && data.index >= 0 && data.index < 30 &&
+        data.index is int && data.index >= 0 && data.index < 650 &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 850000 &&
         data.visibility == 'circle';
     }
@@ -287,19 +287,22 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'participants', 'lastMessageText', 'lastMessageType',
-          'lastSenderId', 'unreadBy', 'visibility', 'createdAt', 'updatedAt'
+          'lastSenderId', 'unreadBy', 'visibility', 'createdAt', 'updatedAt',
+          'isGroup', 'groupName', 'groupPhotoURL', 'adminIds'
         ]) &&
         data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.participants is list && data.participants.size() == 2 &&
-        data.participants[0] is string && data.participants[1] is string &&
-        data.participants[0] != data.participants[1] &&
+        data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 50 &&
         data.lastMessageText is string && data.lastMessageText.size() <= 300 &&
-        data.lastMessageType in ['text', 'image', 'video', 'audio', 'file', 'call'] &&
+        data.lastMessageType in ['text', 'image', 'video', 'audio', 'file', 'call', 'poll'] &&
         data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
-        data.unreadBy is list && data.unreadBy.size() <= 2 &&
+        data.unreadBy is list && data.unreadBy.size() <= 50 &&
         data.visibility == 'circle' &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        (!('isGroup' in data) || data.isGroup is bool) &&
+        (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 60)) &&
+        (!('groupPhotoURL' in data) || (data.groupPhotoURL is string && data.groupPhotoURL.size() <= 500)) &&
+        (!('adminIds' in data) || (data.adminIds is list && data.adminIds.size() <= 50));
     }
 
     function isValidChatMessage(data, expectedChatId) {
@@ -311,21 +314,28 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'chatId', 'senderId', 'senderUsername', 'senderPhotoURL',
           'kind', 'text', 'mediaUrl', 'mimeType', 'fileName', 'durationSec',
-          'visibility', 'createdAt'
+          'visibility', 'createdAt',
+          'replyToId', 'replyPreview', 'reactions', 'pollQuestion', 'pollOptions', 'pollVotes'
         ]) &&
         data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.chatId == expectedChatId &&
         data.senderId is string && data.senderId.size() <= 128 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.senderUsername is string && data.senderUsername.size() >= 2 && data.senderUsername.size() <= 30 &&
         data.senderPhotoURL is string && data.senderPhotoURL.size() <= 500 &&
-        data.kind in ['text', 'image', 'video', 'audio', 'file', 'call'] &&
+        data.kind in ['text', 'image', 'video', 'audio', 'file', 'call', 'poll'] &&
         data.text is string && data.text.size() <= 2000 &&
         data.mediaUrl is string && data.mediaUrl.size() <= 500 &&
         data.mimeType is string && data.mimeType.size() <= 100 &&
         data.fileName is string && data.fileName.size() <= 120 &&
         data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600 &&
         data.visibility == 'circle' &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+        (!('replyPreview' in data) || (data.replyPreview is string && data.replyPreview.size() <= 200)) &&
+        (!('reactions' in data) || data.reactions is map) &&
+        (!('pollQuestion' in data) || (data.pollQuestion is string && data.pollQuestion.size() <= 200)) &&
+        (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() <= 6)) &&
+        (!('pollVotes' in data) || data.pollVotes is map);
     }
 
     function isValidCall(data) {
@@ -688,7 +698,7 @@ service cloud.firestore {
       }
     }
 
-    // 8. Private Direct Chats (Messages, Voice Notes & Media)
+    // 8. Private Direct & Group Chats (Messages, Voice Notes, Polls, Reactions & Media)
     match /chats/{chatId} {
       allow get: if isValidId(chatId) && isMember() && request.auth.uid in existing().participants;
       allow list: if isMember() && request.auth.uid in existing().participants;
@@ -696,16 +706,19 @@ service cloud.firestore {
         isValidChat(incoming()) &&
         incoming().id == chatId &&
         request.auth.uid in incoming().participants &&
+        incoming().participants.size() >= 2 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(chatId) && isMember() &&
         request.auth.uid in existing().participants &&
         isValidChat(incoming()) &&
         incoming().id == existing().id &&
-        incoming().participants == existing().participants &&
         incoming().visibility == existing().visibility &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          incoming().participants == existing().participants ||
+          existing().isGroup == true
+        );
       allow delete: if isValidId(chatId) && isMember() &&
         (request.auth.uid in existing().participants || isAdmin());
 
@@ -723,7 +736,16 @@ service cloud.firestore {
           incoming().id == messageId &&
           incoming().senderId == request.auth.uid &&
           incoming().createdAt == request.time;
-        allow update: if false;
+        allow update: if isValidId(chatId) && isValidId(messageId) && isMember() &&
+          exists(/databases/$(database)/documents/chats/$(chatId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
+          isValidChatMessage(incoming(), chatId) &&
+          incoming().id == existing().id &&
+          incoming().chatId == existing().chatId &&
+          incoming().senderId == existing().senderId &&
+          incoming().kind == existing().kind &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'pollVotes']);
         allow delete: if isValidId(chatId) && isValidId(messageId) && isMember() &&
           (isOwner(existing().senderId) || isAdmin());
       }

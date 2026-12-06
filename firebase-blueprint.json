@@ -529,18 +529,22 @@
     },
     "ChatThread": {
       "title": "ChatThread",
-      "description": "Private 1-on-1 direct message conversation inside the circle",
+      "description": "Private 1-on-1 or group chat inside the circle",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "participants": { "type": "array" },
         "lastMessageText": { "type": "string", "maxLength": 300 },
-        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call"] },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call", "poll"] },
         "lastSenderId": { "type": "string", "maxLength": 128 },
         "unreadBy": { "type": "array" },
         "visibility": { "type": "string", "enum": ["circle"] },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "isGroup": { "type": "boolean" },
+        "groupName": { "type": "string", "maxLength": 60 },
+        "groupPhotoURL": { "type": "string", "maxLength": 500 },
+        "adminIds": { "type": "array" }
       },
       "required": [
         "id",
@@ -556,7 +560,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Message, voice note, photo, video, file, or call log inside a private chat",
+      "description": "Message, voice note, photo, video, file, poll, or call log inside a private or group chat",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -564,14 +568,20 @@
         "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderUsername": { "type": "string", "minLength": 2, "maxLength": 30 },
         "senderPhotoURL": { "type": "string", "maxLength": 500 },
-        "kind": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call"] },
+        "kind": { "type": "string", "enum": ["text", "image", "video", "audio", "file", "call", "poll"] },
         "text": { "type": "string", "maxLength": 2000 },
         "mediaUrl": { "type": "string", "maxLength": 500 },
         "mimeType": { "type": "string", "maxLength": 100 },
         "fileName": { "type": "string", "maxLength": 120 },
         "durationSec": { "type": "number" },
         "visibility": { "type": "string", "enum": ["circle"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyPreview": { "type": "string", "maxLength": 200 },
+        "reactions": { "type": "object" },
+        "pollQuestion": { "type": "string", "maxLength": 200 },
+        "pollOptions": { "type": "array" },
+        "pollVotes": { "type": "object" }
       },
       "required": [
         "id",

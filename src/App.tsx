@@ -312,7 +312,10 @@ function ByOussamaApp() {
               c.lastMessageText
             ) {
               void showSystemNotification({
-                title: 'Nuevo mensaje en By Oussama',
+                title:
+                  c.isGroup && c.groupName
+                    ? `${c.groupName} · By Oussama`
+                    : 'Nuevo mensaje en By Oussama',
                 body: c.lastMessageText,
                 tag: `chat_${c.id}`,
               });
@@ -660,6 +663,7 @@ function ByOussamaApp() {
             savedPostIds={savedPostIds}
             onToggleFollow={handleToggleFollowByUid}
             onOpenComments={(p) => setSelectedPost(p)}
+            onOpenLikes={(p) => setLikesPost(p)}
             onOpenProfile={openProfile}
             onOpenCreateReel={() => setCreateMode('reel')}
           />

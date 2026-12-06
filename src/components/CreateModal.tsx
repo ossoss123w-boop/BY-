@@ -48,6 +48,7 @@ export function CreateModal({
   const [location, setLocation] = useState('');
   const [storyBg, setStoryBg] = useState('#000000');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -71,8 +72,8 @@ export function CreateModal({
     const picked = Array.from(filesList).slice(0, maxFiles);
 
     for (const f of picked) {
-      if (f.size > 100 * 1024 * 1024) {
-        setError(`"${f.name}" supera el límite de 100 MB.`);
+      if (f.size > 300 * 1024 * 1024) {
+        setError(`"${f.name}" supera el límite de 300 MB.`);
         return;
       }
     }
@@ -175,8 +176,12 @@ export function CreateModal({
 
     setError('');
     setUploading(true);
+    setUploadProgress(0);
     try {
-      const uploadedItems = await uploadFilesToServer(previews.map((p) => p.file));
+      const uploadedItems = await uploadFilesToServer(
+        previews.map((p) => p.file),
+        (pct) => setUploadProgress(pct),
+      );
 
       if (mode === 'story') {
         const first = uploadedItems[0];
@@ -205,6 +210,7 @@ export function CreateModal({
       setError(err instanceof Error ? err.message : 'No se pudo subir el contenido.');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -323,7 +329,7 @@ export function CreateModal({
               <div className="w-full flex-1 flex flex-col items-center justify-center gap-3 px-2">
                 <div className="w-full space-y-2">
                   <label className="block text-xs text-[#A8A8A8]">
-                    Enlace directo (foto, vídeo grande &gt;12 MB, audio o archivo)
+                    Enlace directo (foto, vídeo grande &gt;300 MB, audio o archivo)
                   </label>
                   <input
                     type="url"
@@ -423,8 +429,8 @@ export function CreateModal({
                   </p>
                   <p className="text-xs text-[#737373]">
                     {mode === 'post'
-                      ? 'Hasta 10 archivos por publicación (máx. 12 MB c/u en Cloudflare)'
-                      : 'Cualquier formato soportado (máx. 12 MB en Cloudflare o usa enlace)'}
+                      ? 'Hasta 10 archivos por publicación (límite de 300 MB c/u)'
+                      : 'Cualquier formato soportado (vídeos y archivos hasta 300 MB)'}
                   </p>
                 </div>
                 <button
@@ -532,9 +538,13 @@ export function CreateModal({
               <button
                 type="submit"
                 disabled={uploading || !canSubmit}
-                className="px-5 py-2 rounded-lg bg-[#0095F6] hover:bg-[#1877F2] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer"
+                className="px-5 py-2 rounded-lg bg-[#0095F6] hover:bg-[#1877F2] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer tabular-nums"
               >
-                {uploading ? 'Subiendo...' : 'Compartir'}
+                {uploading
+                  ? uploadProgress !== null && uploadProgress > 0
+                    ? `Subiendo ${uploadProgress}%`
+                    : 'Subiendo...'
+                  : 'Compartir'}
               </button>
             </div>
           </div>

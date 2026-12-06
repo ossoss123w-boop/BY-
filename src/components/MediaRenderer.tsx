@@ -21,6 +21,7 @@ export function MediaRenderer({
   compact = false,
 }: MediaRendererProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastTapAtRef = useRef(0);
   const [muted, setMuted] = useState(true);
   const [playing, setPlaying] = useState(autoPlay);
   const [imgFailed, setImgFailed] = useState(false);
@@ -67,10 +68,22 @@ export function MediaRenderer({
     setMuted(vid.muted);
   };
 
+  const handlePointerTap = () => {
+    if (!onDoubleTap) return;
+    const now = Date.now();
+    if (now - lastTapAtRef.current < 320) {
+      lastTapAtRef.current = 0;
+      onDoubleTap();
+    } else {
+      lastTapAtRef.current = now;
+    }
+  };
+
   return (
     <div
       className={`relative w-full ${aspectClass} bg-[#0A0A0A] overflow-hidden select-none flex items-center justify-center`}
       onDoubleClick={onDoubleTap}
+      onTouchEnd={handlePointerTap}
     >
       {!resolvedUrl ? (
         <div className="w-full h-full bg-[#121212] animate-pulse" />

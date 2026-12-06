@@ -18,6 +18,7 @@ export const SCHEMA_LIMITS = {
   fileNameMax: 120,
   previewTextMax: 140,
   chatMessageMax: 2000,
+  groupNameMax: 60,
 } as const;
 
 export type MediaType = 'image' | 'video' | 'audio' | 'file';
@@ -136,7 +137,7 @@ export interface ActivityNotification {
   createdAt: Timestamp;
 }
 
-export type ChatMessageKind = 'text' | 'image' | 'video' | 'audio' | 'file' | 'call';
+export type ChatMessageKind = 'text' | 'image' | 'video' | 'audio' | 'file' | 'call' | 'poll';
 
 export interface ChatThread {
   id: string;
@@ -148,6 +149,10 @@ export interface ChatThread {
   visibility: 'circle';
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  isGroup?: boolean;
+  groupName?: string;
+  groupPhotoURL?: string;
+  adminIds?: string[];
 }
 
 export interface ChatMessage {
@@ -164,6 +169,12 @@ export interface ChatMessage {
   durationSec: number;
   visibility: 'circle';
   createdAt: Timestamp;
+  replyToId?: string;
+  replyPreview?: string;
+  reactions?: Record<string, string[]>;
+  pollQuestion?: string;
+  pollOptions?: string[];
+  pollVotes?: Record<string, string>;
 }
 
 export type CallMode = 'audio' | 'video';

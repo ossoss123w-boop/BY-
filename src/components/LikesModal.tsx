@@ -1,6 +1,6 @@
 import { Heart, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type { Member } from '../types/social';
 import { Avatar } from './Avatar';
@@ -28,27 +28,21 @@ export function LikesModal({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const snap = await getDocs(
-          query(
-            collection(db, 'posts', postId, 'likes'),
-            where('visibility', '==', 'circle'),
-            limit(100),
-          ),
-        );
-        if (active) {
-          setLikerIds(snap.docs.map((d) => d.id));
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'posts', postId, 'likes'),
+        where('visibility', '==', 'circle'),
+        limit(100),
+      ),
+      (snap) => {
+        setLikerIds(snap.docs.map((d) => d.id));
+        setLoading(false);
+      },
+      () => {
+        setLoading(false);
+      },
+    );
+    return () => unsub();
   }, [postId]);
 
   const likerMembers = likerIds

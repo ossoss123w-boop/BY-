@@ -28,6 +28,7 @@ import {
   type CallMode,
   type CallStatus,
   type ChatMessageKind,
+  type ChatThread,
   type Invite,
   type MediaItem,
   type MediaType,
@@ -151,21 +152,23 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-async function uploadFileToFirestoreChunks(file: File, uid: string): Promise<MediaItem> {
+async function uploadFileToFirestoreChunks(
+  file: File,
+  uid: string,
+  onProgress?: (pct: number) => void,
+): Promise<MediaItem> {
   const { blob, mimeType } = await compressImageIfLarge(file);
-  const maxBytes = 12 * 1024 * 1024; // ~12 MB max for Firestore chunked storage
+  const maxBytes = 300 * 1024 * 1024; // 300 MB max
   if (blob.size > maxBytes) {
-    throw new Error(
-      `"${file.name}" pesa más de 12 MB. Para vídeos muy grandes sin servidor, pega un enlace directo.`,
-    );
+    throw new Error(`"${file.name}" supera el límite de 300 MB.`);
   }
 
   const buffer = await blob.arrayBuffer();
   const base64 = arrayBufferToBase64(buffer);
-  const chunkCharSize = 700000; // ~700 KB chars per Firestore doc (well under 1 MB limit)
+  const chunkCharSize = 750000; // ~750 KB chars per Firestore doc (safely under 1 MiB doc limit)
   const totalChunks = Math.max(1, Math.ceil(base64.length / chunkCharSize));
-  if (totalChunks > 30) {
-    throw new Error(`"${file.name}" supera el tamaño máximo permitido.`);
+  if (totalChunks > 650) {
+    throw new Error(`"${file.name}" supera el límite de 300 MB.`);
   }
 
   const mediaId = generateId('med');
@@ -179,13 +182,22 @@ async function uploadFileToFirestoreChunks(file: File, uid: string): Promise<Med
       createdAt: serverTimestamp(),
     });
 
-    for (let i = 0; i < totalChunks; i++) {
-      const slice = base64.slice(i * chunkCharSize, (i + 1) * chunkCharSize);
-      await setDoc(doc(db, 'media', mediaId, 'chunks', `c_${i}`), {
-        index: i,
-        data: slice,
-        visibility: 'circle',
-      });
+    const batchSize = 5; // 5 * 750 KB = 3.75 MB per commit (under 10 MB Firestore batch limit)
+    for (let i = 0; i < totalChunks; i += batchSize) {
+      const batch = writeBatch(db);
+      const end = Math.min(totalChunks, i + batchSize);
+      for (let idx = i; idx < end; idx++) {
+        const slice = base64.slice(idx * chunkCharSize, (idx + 1) * chunkCharSize);
+        batch.set(doc(db, 'media', mediaId, 'chunks', `c_${idx}`), {
+          index: idx,
+          data: slice,
+          visibility: 'circle',
+        });
+      }
+      await batch.commit();
+      if (onProgress) {
+        onProgress(Math.min(100, Math.round((end / totalChunks) * 100)));
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `media/${mediaId}`);
@@ -221,7 +233,7 @@ export function resolveMediaUrl(url: string): Promise<string> {
       query(
         collection(db, 'media', mediaId, 'chunks'),
         where('visibility', '==', 'circle'),
-        limit(30),
+        limit(700),
       ),
     );
     const ordered = chunksSnap.docs
@@ -239,12 +251,21 @@ export function resolveMediaUrl(url: string): Promise<string> {
   return promise;
 }
 
-export async function uploadFilesToServer(files: File[]): Promise<MediaItem[]> {
+export async function uploadFilesToServer(
+  files: File[],
+  onProgress?: (pct: number) => void,
+): Promise<MediaItem[]> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Debes iniciar sesión para subir archivos.');
   }
   const picked = files.slice(0, 10);
+
+  for (const f of picked) {
+    if (f.size > 300 * 1024 * 1024) {
+      throw new Error(`"${f.name}" supera el límite de 300 MB.`);
+    }
+  }
 
   try {
     const token = await user.getIdToken();
@@ -271,6 +292,7 @@ export async function uploadFilesToServer(files: File[]): Promise<MediaItem[]> {
           fileName: string;
         }>;
       };
+      if (onProgress) onProgress(100);
       return data.files.map((f) => ({
         url: f.url.slice(0, 500),
         mediaType: f.mediaType,
@@ -281,7 +303,7 @@ export async function uploadFilesToServer(files: File[]): Promise<MediaItem[]> {
 
     if (res.status === 413) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'El archivo supera el límite permitido.');
+      throw new Error(errBody.error || 'El archivo supera el límite de 300 MB.');
     }
   } catch (err) {
     if (err instanceof Error && err.message.includes('límite')) {
@@ -291,8 +313,14 @@ export async function uploadFilesToServer(files: File[]): Promise<MediaItem[]> {
   }
 
   const results: MediaItem[] = [];
-  for (const file of picked) {
-    results.push(await uploadFileToFirestoreChunks(file, user.uid));
+  for (let i = 0; i < picked.length; i++) {
+    const item = await uploadFileToFirestoreChunks(picked[i], user.uid, (filePct) => {
+      if (onProgress) {
+        const overall = Math.round(((i + filePct / 100) / picked.length) * 100);
+        onProgress(overall);
+      }
+    });
+    results.push(item);
   }
   return results;
 }
@@ -571,18 +599,35 @@ async function sendNotification(params: {
   }
 }
 
+const pendingLikeOps = new Set<string>();
+const pendingRepostOps = new Set<string>();
+
 export async function toggleLike(
   post: Post,
   member: Member,
-  currentlyLiked: boolean,
-): Promise<void> {
+  desiredCurrentlyLiked?: boolean,
+): Promise<boolean> {
+  const lockKey = `${post.id}_${member.uid}`;
+  if (pendingLikeOps.has(lockKey)) {
+    return !Boolean(desiredCurrentlyLiked);
+  }
+  pendingLikeOps.add(lockKey);
+
   const postRef = doc(db, 'posts', post.id);
   const likeRef = doc(db, 'posts', post.id, 'likes', member.uid);
   try {
+    const [postSnap, likeSnap] = await Promise.all([getDoc(postRef), getDoc(likeRef)]);
+    if (!postSnap.exists()) return false;
+
+    const currentlyLiked = likeSnap.exists();
+    const currentCount = Number((postSnap.data() as { likesCount?: number }).likesCount ?? 0);
+
     const batch = writeBatch(db);
     if (currentlyLiked) {
       batch.delete(likeRef);
-      batch.update(postRef, { likesCount: increment(-1) });
+      if (currentCount > 0) {
+        batch.update(postRef, { likesCount: increment(-1) });
+      }
     } else {
       batch.set(likeRef, {
         userId: member.uid,
@@ -604,23 +649,40 @@ export async function toggleLike(
         previewText: 'Le gustó tu publicación',
       });
     }
+    return !currentlyLiked;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `posts/${post.id}/likes/${member.uid}`);
+  } finally {
+    pendingLikeOps.delete(lockKey);
   }
 }
 
 export async function toggleRepost(
   post: Post,
   member: Member,
-  currentlyReposted: boolean,
-): Promise<void> {
+  desiredCurrentlyReposted?: boolean,
+): Promise<boolean> {
+  const lockKey = `${post.id}_${member.uid}`;
+  if (pendingRepostOps.has(lockKey)) {
+    return !Boolean(desiredCurrentlyReposted);
+  }
+  pendingRepostOps.add(lockKey);
+
   const postRef = doc(db, 'posts', post.id);
   const repostRef = doc(db, 'posts', post.id, 'reposts', member.uid);
   try {
+    const [postSnap, repostSnap] = await Promise.all([getDoc(postRef), getDoc(repostRef)]);
+    if (!postSnap.exists()) return false;
+
+    const currentlyReposted = repostSnap.exists();
+    const currentCount = Number((postSnap.data() as { repostsCount?: number }).repostsCount ?? 0);
+
     const batch = writeBatch(db);
     if (currentlyReposted) {
       batch.delete(repostRef);
-      batch.update(postRef, { repostsCount: increment(-1) });
+      if (currentCount > 0) {
+        batch.update(postRef, { repostsCount: increment(-1) });
+      }
     } else {
       batch.set(repostRef, {
         userId: member.uid,
@@ -642,8 +704,11 @@ export async function toggleRepost(
         previewText: 'Compartió tu publicación',
       });
     }
+    return !currentlyReposted;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `posts/${post.id}/reposts/${member.uid}`);
+  } finally {
+    pendingRepostOps.delete(lockKey);
   }
 }
 
@@ -973,16 +1038,103 @@ export async function ensureDirectChat(
   }
 }
 
+export async function createGroupChat(params: {
+  creator: Member;
+  groupName: string;
+  groupPhotoURL?: string;
+  memberUids: string[];
+}): Promise<string> {
+  const cleanName = params.groupName.trim().slice(0, SCHEMA_LIMITS.groupNameMax) || 'Grupo privado';
+  const participants = Array.from(new Set([params.creator.uid, ...params.memberUids])).slice(0, 50);
+  if (participants.length < 2) {
+    throw new Error('Elige al menos a 1 amigo para crear el grupo.');
+  }
+
+  const chatId = generateId('grp');
+  const chatRef = doc(db, 'chats', chatId);
+  try {
+    await setDoc(chatRef, {
+      id: chatId,
+      participants,
+      lastMessageText: `${params.creator.username} creó el grupo "${cleanName}"`,
+      lastMessageType: 'text',
+      lastSenderId: params.creator.uid,
+      unreadBy: participants.filter((id) => id !== params.creator.uid),
+      visibility: 'circle',
+      isGroup: true,
+      groupName: cleanName,
+      groupPhotoURL: (params.groupPhotoURL || '').slice(0, 500),
+      adminIds: [params.creator.uid],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return chatId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `chats/${chatId}`);
+  }
+}
+
+export async function updateGroupChat(params: {
+  chatId: string;
+  groupName?: string;
+  groupPhotoURL?: string;
+  participants?: string[];
+  adminIds?: string[];
+}): Promise<void> {
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof params.groupName === 'string') {
+    updates.groupName = params.groupName.trim().slice(0, SCHEMA_LIMITS.groupNameMax) || 'Grupo';
+  }
+  if (typeof params.groupPhotoURL === 'string') {
+    updates.groupPhotoURL = params.groupPhotoURL.trim().slice(0, 500);
+  }
+  if (Array.isArray(params.participants)) {
+    updates.participants = Array.from(new Set(params.participants)).slice(0, 50);
+  }
+  if (Array.isArray(params.adminIds)) {
+    updates.adminIds = Array.from(new Set(params.adminIds)).slice(0, 50);
+  }
+  try {
+    await updateDoc(doc(db, 'chats', params.chatId), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `chats/${params.chatId}`);
+  }
+}
+
+export async function leaveGroupChat(chat: ChatThread, uid: string): Promise<void> {
+  const nextParticipants = chat.participants.filter((id) => id !== uid);
+  const nextAdmins = (chat.adminIds || []).filter((id) => id !== uid);
+  if (nextParticipants.length === 0) {
+    await deleteDoc(doc(db, 'chats', chat.id));
+    return;
+  }
+  if (nextAdmins.length === 0 && nextParticipants.length > 0) {
+    nextAdmins.push(nextParticipants[0]);
+  }
+  await updateGroupChat({
+    chatId: chat.id,
+    participants: nextParticipants,
+    adminIds: nextAdmins,
+  });
+}
+
 export async function sendChatMessage(params: {
   chatId: string;
   sender: Member;
-  recipientUid: string;
+  recipientUid?: string;
+  recipientUids?: string[];
   kind: ChatMessageKind;
   text?: string;
   mediaUrl?: string;
   mimeType?: string;
   fileName?: string;
   durationSec?: number;
+  replyToId?: string;
+  replyPreview?: string;
+  pollQuestion?: string;
+  pollOptions?: string[];
 }): Promise<void> {
   const cleanText = (params.text || '').trim().slice(0, SCHEMA_LIMITS.chatMessageMax);
   const cleanUrl = (params.mediaUrl || '').trim().slice(0, 500);
@@ -1001,21 +1153,34 @@ export async function sendChatMessage(params: {
       ? '🎥 Vídeo'
       : params.kind === 'file'
       ? `📎 ${params.fileName || 'Archivo'}`
+      : params.kind === 'poll'
+      ? `📊 Encuesta: ${params.pollQuestion || ''}`
       : params.kind === 'call'
       ? cleanText || '📞 Llamada'
       : cleanText;
 
   try {
     const existingChat = await getDoc(chatRef);
+    const existingData = existingChat.exists() ? (existingChat.data() as ChatThread) : null;
+    const allParticipants = existingData?.participants?.length
+      ? existingData.participants
+      : params.recipientUids?.length
+      ? Array.from(new Set([params.sender.uid, ...params.recipientUids]))
+      : params.recipientUid
+      ? [params.sender.uid, params.recipientUid].sort()
+      : [params.sender.uid];
+
+    const unreadTargets = allParticipants.filter((id) => id !== params.sender.uid);
+
     const batch = writeBatch(db);
     if (!existingChat.exists()) {
       batch.set(chatRef, {
         id: params.chatId,
-        participants: [params.sender.uid, params.recipientUid].sort(),
+        participants: allParticipants,
         lastMessageText: previewSummary.slice(0, 300),
         lastMessageType: params.kind,
         lastSenderId: params.sender.uid,
-        unreadBy: params.recipientUid !== params.sender.uid ? [params.recipientUid] : [],
+        unreadBy: unreadTargets,
         visibility: 'circle',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1025,12 +1190,12 @@ export async function sendChatMessage(params: {
         lastMessageText: previewSummary.slice(0, 300),
         lastMessageType: params.kind,
         lastSenderId: params.sender.uid,
-        unreadBy: params.recipientUid !== params.sender.uid ? [params.recipientUid] : [],
+        unreadBy: unreadTargets,
         updatedAt: serverTimestamp(),
       });
     }
 
-    batch.set(msgRef, {
+    const msgPayload: Record<string, unknown> = {
       id: messageId,
       chatId: params.chatId,
       senderId: params.sender.uid,
@@ -1044,20 +1209,92 @@ export async function sendChatMessage(params: {
       durationSec: Math.max(0, Math.min(3600, Math.round(params.durationSec || 0))),
       visibility: 'circle',
       createdAt: serverTimestamp(),
-    });
+    };
 
+    if (params.replyToId) {
+      msgPayload.replyToId = params.replyToId.slice(0, 128);
+      msgPayload.replyPreview = (params.replyPreview || '').slice(0, 200);
+    }
+    if (params.kind === 'poll' && params.pollQuestion && params.pollOptions?.length) {
+      msgPayload.pollQuestion = params.pollQuestion.trim().slice(0, 200);
+      msgPayload.pollOptions = params.pollOptions.map((o) => o.trim().slice(0, 80)).slice(0, 6);
+      msgPayload.pollVotes = {};
+    }
+
+    batch.set(msgRef, msgPayload);
     await batch.commit();
 
-    if (params.recipientUid !== params.sender.uid) {
+    if (unreadTargets.length > 0) {
+      const groupPrefix = existingData?.isGroup && existingData.groupName ? `[${existingData.groupName}] ` : '';
       void dispatchBackgroundPush({
-        recipientIds: [params.recipientUid],
-        title: `Mensaje de @${params.sender.username}`,
+        recipientIds: unreadTargets,
+        title: `${groupPrefix}@${params.sender.username}`,
         body: previewSummary.slice(0, 140),
         tag: `chat_${params.chatId}`,
       });
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `chats/${params.chatId}/messages/${messageId}`);
+  }
+}
+
+export async function toggleChatMessageReaction(params: {
+  chatId: string;
+  messageId: string;
+  emoji: string;
+  uid: string;
+  currentReactions?: Record<string, string[]>;
+}): Promise<void> {
+  const next: Record<string, string[]> = {};
+  if (params.currentReactions) {
+    for (const [key, list] of Object.entries(params.currentReactions)) {
+      if (Array.isArray(list)) next[key] = [...list];
+    }
+  }
+  const existingList = next[params.emoji] || [];
+  if (existingList.includes(params.uid)) {
+    const filtered = existingList.filter((id) => id !== params.uid);
+    if (filtered.length > 0) {
+      next[params.emoji] = filtered;
+    } else {
+      delete next[params.emoji];
+    }
+  } else {
+    next[params.emoji] = [...existingList, params.uid];
+  }
+
+  try {
+    await updateDoc(doc(db, 'chats', params.chatId, 'messages', params.messageId), {
+      reactions: next,
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `chats/${params.chatId}/messages/${params.messageId}`,
+    );
+  }
+}
+
+export async function voteChatPoll(params: {
+  chatId: string;
+  messageId: string;
+  optionIndex: number;
+  uid: string;
+  currentVotes?: Record<string, string>;
+}): Promise<void> {
+  const nextVotes: Record<string, string> = { ...(params.currentVotes || {}) };
+  nextVotes[params.uid] = String(params.optionIndex);
+  try {
+    await updateDoc(doc(db, 'chats', params.chatId, 'messages', params.messageId), {
+      pollVotes: nextVotes,
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `chats/${params.chatId}/messages/${params.messageId}`,
+    );
   }
 }
 

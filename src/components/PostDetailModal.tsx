@@ -13,7 +13,6 @@ import { useEffect, useState } from 'react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
@@ -100,20 +99,19 @@ export function PostDetailModal({
   }, [onClose, post.id]);
 
   useEffect(() => {
-    let active = true;
-    const loadState = async () => {
-      const [likeSnap, repostSnap] = await Promise.all([
-        getDoc(doc(db, 'posts', post.id, 'likes', currentMember.uid)),
-        getDoc(doc(db, 'posts', post.id, 'reposts', currentMember.uid)),
-      ]);
-      if (active) {
-        setLiked(likeSnap.exists());
-        setReposted(repostSnap.exists());
-      }
-    };
-    void loadState();
+    const unsubLike = onSnapshot(
+      doc(db, 'posts', post.id, 'likes', currentMember.uid),
+      (snap) => setLiked(snap.exists()),
+      () => {},
+    );
+    const unsubRepost = onSnapshot(
+      doc(db, 'posts', post.id, 'reposts', currentMember.uid),
+      (snap) => setReposted(snap.exists()),
+      () => {},
+    );
     return () => {
-      active = false;
+      unsubLike();
+      unsubRepost();
     };
   }, [currentMember.uid, post.id]);
 
@@ -141,7 +139,8 @@ export function PostDetailModal({
     const prev = liked;
     setLiked(!prev);
     try {
-      await toggleLike(livePost, currentMember, prev);
+      const next = await toggleLike(livePost, currentMember, prev);
+      setLiked(next);
     } catch {
       setLiked(prev);
     }
@@ -151,7 +150,8 @@ export function PostDetailModal({
     const prev = reposted;
     setReposted(!prev);
     try {
-      await toggleRepost(livePost, currentMember, prev);
+      const next = await toggleRepost(livePost, currentMember, prev);
+      setReposted(next);
     } catch {
       setReposted(prev);
     }
