@@ -1,5 +1,6 @@
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  CornerDownRight,
   Eye,
   Heart,
   Maximize2,
@@ -44,6 +45,8 @@ const RTC_CONFIG: RTCConfiguration = {
 };
 
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👏'];
+type FacecamCorner = 'br' | 'bl' | 'tr' | 'tl';
+const CORNER_ORDER: FacecamCorner[] = ['br', 'bl', 'tr', 'tl'];
 
 interface FloatingReaction {
   id: string;
@@ -92,6 +95,8 @@ export function LiveRoomModal({
 
   // Media controls
   const [sourceMode, setSourceMode] = useState<'camera' | 'screen'>('camera');
+  const [facecamEnabled, setFacecamEnabled] = useState(false);
+  const [facecamCorner, setFacecamCorner] = useState<FacecamCorner>('br');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
@@ -115,7 +120,16 @@ export function LiveRoomModal({
   const localStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const facecamStreamRef = useRef<MediaStream | null>(null);
+  const facecamCornerRef = useRef<FacecamCorner>('br');
+  const facingModeRef = useRef<'user' | 'environment'>('user');
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const compositorTimerRef = useRef<number | null>(null);
+  const compositorStreamRef = useRef<MediaStream | null>(null);
+  const compositorVideosRef = useRef<{
+    screenVid: HTMLVideoElement;
+    camVid: HTMLVideoElement;
+  } | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const commentsEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -152,6 +166,14 @@ export function LiveRoomModal({
     activeLiveIdRef.current = activeLiveId;
   }, [activeLiveId]);
 
+  useEffect(() => {
+    facecamCornerRef.current = facecamCorner;
+  }, [facecamCorner]);
+
+  useEffect(() => {
+    facingModeRef.current = facingMode;
+  }, [facingMode]);
+
   const uniqueViewers = useMemo(() => {
     const map = new Map<string, LivePeer>();
     for (const p of peers) {
@@ -178,7 +200,26 @@ export function LiveRoomModal({
     }
   }, []);
 
+  const stopCompositor = useCallback(() => {
+    if (compositorTimerRef.current !== null) {
+      window.clearInterval(compositorTimerRef.current);
+      compositorTimerRef.current = null;
+    }
+    if (compositorStreamRef.current) {
+      compositorStreamRef.current.getTracks().forEach((t) => t.stop());
+      compositorStreamRef.current = null;
+    }
+    if (compositorVideosRef.current) {
+      compositorVideosRef.current.screenVid.pause();
+      compositorVideosRef.current.screenVid.srcObject = null;
+      compositorVideosRef.current.camVid.pause();
+      compositorVideosRef.current.camVid.srcObject = null;
+      compositorVideosRef.current = null;
+    }
+  }, []);
+
   const cleanupAllRtc = useCallback(() => {
+    stopCompositor();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -190,6 +231,10 @@ export function LiveRoomModal({
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
+    }
+    if (facecamStreamRef.current) {
+      facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+      facecamStreamRef.current = null;
     }
     cleanupAudioMixer();
 
@@ -207,7 +252,7 @@ export function LiveRoomModal({
       void leaveLivePeer(activeLiveIdRef.current, viewerPeerIdRef.current);
       viewerPeerIdRef.current = null;
     }
-  }, [cleanupAudioMixer]);
+  }, [cleanupAudioMixer, stopCompositor]);
 
   const pushStreamToPeers = useCallback(
     (stream: MediaStream, highBitrate = false) => {
@@ -274,6 +319,131 @@ export function LiveRoomModal({
     [cleanupAudioMixer],
   );
 
+  const applyScreenOutputStream = useCallback(
+    (screenStream: MediaStream, camStream: MediaStream | null) => {
+      const mixedAudioTrack = buildMixedAudioTrack(micStreamRef.current, screenStream);
+      const camVideoTrack = camStream?.getVideoTracks()[0];
+
+      if (camStream && camVideoTrack) {
+        stopCompositor();
+
+        const screenVid = document.createElement('video');
+        screenVid.srcObject = screenStream;
+        screenVid.muted = true;
+        screenVid.playsInline = true;
+        void screenVid.play().catch(() => {});
+
+        const camVid = document.createElement('video');
+        camVid.srcObject = camStream;
+        camVid.muted = true;
+        camVid.playsInline = true;
+        void camVid.play().catch(() => {});
+
+        compositorVideosRef.current = { screenVid, camVid };
+
+        const canvas = document.createElement('canvas');
+        canvas.width = 1280;
+        canvas.height = 720;
+        const ctx = canvas.getContext('2d');
+
+        const drawFrame = () => {
+          if (!ctx) return;
+
+          // Match screen aspect ratio capped at 1920x1080
+          if (screenVid.videoWidth > 0 && screenVid.videoHeight > 0) {
+            const targetW = Math.min(1920, screenVid.videoWidth);
+            const targetH = Math.round(
+              targetW * (screenVid.videoHeight / screenVid.videoWidth),
+            );
+            if (Math.abs(canvas.width - targetW) > 4 || Math.abs(canvas.height - targetH) > 4) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+          }
+
+          const cw = canvas.width;
+          const ch = canvas.height;
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, cw, ch);
+
+          if (screenVid.readyState >= 2 && screenVid.videoWidth > 0) {
+            ctx.drawImage(screenVid, 0, 0, cw, ch);
+          }
+
+          if (camVid.readyState >= 2 && camVid.videoWidth > 0) {
+            const pipW = Math.max(170, Math.round(cw * 0.22));
+            const pipH = Math.round(pipW * (camVid.videoHeight / camVid.videoWidth));
+            const pad = Math.max(16, Math.round(cw * 0.018));
+            const corner = facecamCornerRef.current;
+
+            const x = corner === 'br' || corner === 'tr' ? cw - pipW - pad : pad;
+            const y = corner === 'br' || corner === 'bl' ? ch - pipH - pad : pad;
+            const radius = 16;
+
+            ctx.save();
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') {
+              ctx.roundRect(x, y, pipW, pipH, radius);
+            } else {
+              ctx.rect(x, y, pipW, pipH);
+            }
+            ctx.clip();
+
+            if (facingModeRef.current === 'user') {
+              ctx.translate(x + pipW, y);
+              ctx.scale(-1, 1);
+              ctx.drawImage(camVid, 0, 0, pipW, pipH);
+            } else {
+              ctx.drawImage(camVid, x, y, pipW, pipH);
+            }
+            ctx.restore();
+
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') {
+              ctx.roundRect(x, y, pipW, pipH, radius);
+            } else {
+              ctx.rect(x, y, pipW, pipH);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+        };
+
+        drawFrame();
+        compositorTimerRef.current = window.setInterval(drawFrame, 33);
+
+        const compStream = canvas.captureStream(30);
+        compositorStreamRef.current = compStream;
+        const compVideoTrack = compStream.getVideoTracks()[0];
+        if (compVideoTrack && 'contentHint' in compVideoTrack) {
+          compVideoTrack.contentHint = 'motion';
+        }
+
+        const outTracks: MediaStreamTrack[] = [];
+        if (compVideoTrack) outTracks.push(compVideoTrack);
+        if (mixedAudioTrack) outTracks.push(mixedAudioTrack);
+
+        const combined = new MediaStream(outTracks);
+        localStreamRef.current = combined;
+        pushStreamToPeers(combined, true);
+        return;
+      }
+
+      stopCompositor();
+      const screenVideoTrack = screenStream.getVideoTracks()[0];
+      const outTracks: MediaStreamTrack[] = [];
+      if (screenVideoTrack) outTracks.push(screenVideoTrack);
+      if (mixedAudioTrack) outTracks.push(mixedAudioTrack);
+      const combined = new MediaStream(outTracks);
+      localStreamRef.current = combined;
+      pushStreamToPeers(combined, true);
+    },
+    [buildMixedAudioTrack, pushStreamToPeers, stopCompositor],
+  );
+
   // Host: Acquire camera + microphone stream on preview/live
   const acquireHostCamera = useCallback(
     async (mode: 'user' | 'environment') => {
@@ -293,10 +463,14 @@ export function LiveRoomModal({
           audio: true,
         });
 
-        // Stop any active screen share tracks
+        stopCompositor();
         if (screenStreamRef.current) {
           screenStreamRef.current.getTracks().forEach((t) => t.stop());
           screenStreamRef.current = null;
+        }
+        if (facecamStreamRef.current) {
+          facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+          facecamStreamRef.current = null;
         }
         cleanupAudioMixer();
 
@@ -313,6 +487,7 @@ export function LiveRoomModal({
           t.enabled = !cameraOff;
         });
 
+        setFacecamEnabled(false);
         setSourceMode('camera');
         setIsLandscapeStream(false);
         pushStreamToPeers(stream, false);
@@ -328,6 +503,7 @@ export function LiveRoomModal({
         // Fallback to audio-only on desktop PCs without a webcam so they can share screen
         try {
           const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stopCompositor();
           const oldLocal = localStreamRef.current;
           const oldMic = micStreamRef.current;
           micStreamRef.current = audioOnly;
@@ -336,6 +512,7 @@ export function LiveRoomModal({
             t.enabled = !micMuted;
           });
           setCameraOff(true);
+          setFacecamEnabled(false);
           setSourceMode('camera');
           pushStreamToPeers(audioOnly, false);
           if (oldLocal && oldLocal !== audioOnly) {
@@ -353,14 +530,16 @@ export function LiveRoomModal({
         }
       }
     },
-    [cameraOff, cleanupAudioMixer, micMuted, pushStreamToPeers],
+    [cameraOff, cleanupAudioMixer, micMuted, pushStreamToPeers, stopCompositor],
   );
 
-  // Host: Start screen sharing (with optional game/system audio + mic mix)
+  // Host: Start screen sharing (with optional game/system audio + mic mix + optional facecam PiP)
   const startScreenShare = useCallback(async () => {
     setErrorMsg('');
     if (!canShareScreen) {
-      setErrorMsg('Tu navegador móvil no soporta compartir pantalla. Usa Chrome/Edge/Firefox en PC o Android compatible.');
+      setErrorMsg(
+        'Tu navegador móvil no soporta compartir pantalla. Usa Chrome/Edge/Firefox en PC o Android compatible.',
+      );
       return;
     }
 
@@ -384,7 +563,6 @@ export function LiveRoomModal({
         screenVideoTrack.contentHint = 'motion';
       }
 
-      // Ensure we keep a clean mic stream active to mix with game/tab audio
       if (
         !micStreamRef.current ||
         micStreamRef.current.getAudioTracks().every((t) => t.readyState === 'ended')
@@ -393,7 +571,7 @@ export function LiveRoomModal({
           const micOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
           micStreamRef.current = micOnly;
         } catch {
-          // Proceed with system audio only if mic unavailable
+          // Proceed without mic if unavailable
         }
       }
 
@@ -406,22 +584,18 @@ export function LiveRoomModal({
       }
       screenStreamRef.current = displayStream;
 
-      // Stop old camera video tracks (keep mic tracks intact)
+      // Stop old standalone camera video tracks
       if (localStreamRef.current) {
         localStreamRef.current.getVideoTracks().forEach((t) => t.stop());
       }
 
-      const mixedAudioTrack = buildMixedAudioTrack(micStreamRef.current, displayStream);
-      const outgoingTracks: MediaStreamTrack[] = [screenVideoTrack];
-      if (mixedAudioTrack) outgoingTracks.push(mixedAudioTrack);
-
-      const combinedStream = new MediaStream(outgoingTracks);
-      localStreamRef.current = combinedStream;
+      // If user already had camera ON while live, offer facecam or keep off until toggled?
+      // Preserve facecam only if facecamStreamRef is already active; otherwise user toggles Cámara on demand!
       setCameraOff(false);
       setSourceMode('screen');
       setIsLandscapeStream(true);
       setFitContain(true);
-      pushStreamToPeers(combinedStream, true);
+      applyScreenOutputStream(displayStream, facecamStreamRef.current);
 
       if (activeLiveIdRef.current && phase === 'live') {
         void sendLiveComment({
@@ -434,7 +608,7 @@ export function LiveRoomModal({
 
       screenVideoTrack.onended = () => {
         void (async () => {
-          await acquireHostCamera(facingMode);
+          await acquireHostCamera(facingModeRef.current);
           if (activeLiveIdRef.current) {
             void sendLiveComment({
               liveId: activeLiveIdRef.current,
@@ -450,17 +624,15 @@ export function LiveRoomModal({
     }
   }, [
     acquireHostCamera,
-    buildMixedAudioTrack,
+    applyScreenOutputStream,
     canShareScreen,
     currentMember,
-    facingMode,
     micMuted,
     phase,
-    pushStreamToPeers,
   ]);
 
   const stopScreenShareToCamera = useCallback(async () => {
-    await acquireHostCamera(facingMode);
+    await acquireHostCamera(facingModeRef.current);
     if (activeLiveIdRef.current && phase === 'live') {
       void sendLiveComment({
         liveId: activeLiveIdRef.current,
@@ -469,7 +641,49 @@ export function LiveRoomModal({
         kind: 'system',
       });
     }
-  }, [acquireHostCamera, currentMember, facingMode, phase]);
+  }, [acquireHostCamera, currentMember, phase]);
+
+  // Toggle optional Facecam PiP overlay while sharing screen
+  const toggleFacecamOverlay = useCallback(async () => {
+    if (sourceMode !== 'screen' || !screenStreamRef.current) return;
+    setErrorMsg('');
+
+    if (facecamEnabled) {
+      if (facecamStreamRef.current) {
+        facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+        facecamStreamRef.current = null;
+      }
+      setFacecamEnabled(false);
+      applyScreenOutputStream(screenStreamRef.current, null);
+      return;
+    }
+
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facingModeRef.current },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+      if (facecamStreamRef.current) {
+        facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      facecamStreamRef.current = camStream;
+      setFacecamEnabled(true);
+      applyScreenOutputStream(screenStreamRef.current, camStream);
+    } catch {
+      setErrorMsg('No se encontró cámara web o no diste permiso para activar tu cámara.');
+    }
+  }, [applyScreenOutputStream, facecamEnabled, sourceMode]);
+
+  const cycleFacecamCorner = () => {
+    setFacecamCorner((prev) => {
+      const idx = CORNER_ORDER.indexOf(prev);
+      return CORNER_ORDER[(idx + 1) % CORNER_ORDER.length];
+    });
+  };
 
   useEffect(() => {
     if (!isHost) return;
@@ -483,7 +697,7 @@ export function LiveRoomModal({
     if (isHost && hostVideoRef.current && localStreamRef.current) {
       hostVideoRef.current.srcObject = localStreamRef.current;
     }
-  }, [isHost, phase, sourceMode]);
+  }, [isHost, phase, sourceMode, facecamEnabled]);
 
   // Live duration timer
   useEffect(() => {
@@ -899,7 +1113,14 @@ export function LiveRoomModal({
         kind: 'system',
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo iniciar el directo.');
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar el directo.';
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+        setErrorMsg(
+          'Falta publicar las reglas en Firebase Console (Firestore → Reglas) con el contenido nuevo de firestore.rules.',
+        );
+      } else {
+        setErrorMsg(msg);
+      }
     } finally {
       setStartingLive(false);
     }
@@ -919,6 +1140,22 @@ export function LiveRoomModal({
   const handleFlipCamera = async () => {
     const next = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
+    if (sourceMode === 'screen' && facecamEnabled && screenStreamRef.current) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: next }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        if (facecamStreamRef.current) {
+          facecamStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+        facecamStreamRef.current = camStream;
+        applyScreenOutputStream(screenStreamRef.current, camStream);
+      } catch {
+        // Ignore if only 1 camera exists
+      }
+      return;
+    }
     await acquireHostCamera(next);
   };
 
@@ -936,7 +1173,10 @@ export function LiveRoomModal({
   };
 
   const toggleCamera = () => {
-    if (sourceMode === 'screen') return;
+    if (sourceMode === 'screen') {
+      void toggleFacecamOverlay();
+      return;
+    }
     const next = !cameraOff;
     setCameraOff(next);
     localStreamRef.current?.getVideoTracks().forEach((t) => {
@@ -1224,7 +1464,7 @@ export function LiveRoomModal({
 
         {/* Host Pre-Live Preview Controls */}
         {isHost && phase === 'preview' && (
-          <div className="relative z-20 mt-auto p-4 space-y-4 max-w-lg w-full mx-auto">
+          <div className="relative z-20 mt-auto p-4 space-y-4 max-w-xl w-full mx-auto">
             {errorMsg && (
               <div className="px-3 py-2 rounded-lg bg-[#ED4956]/20 border border-[#ED4956]/50 text-xs text-white">
                 {errorMsg}
@@ -1245,7 +1485,7 @@ export function LiveRoomModal({
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={toggleMic}
@@ -1257,31 +1497,65 @@ export function LiveRoomModal({
                     {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                   </button>
 
-                  {sourceMode === 'camera' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={toggleCamera}
-                        className={`p-2.5 rounded-full cursor-pointer ${
-                          cameraOff ? 'bg-white text-black' : 'bg-[#262626] text-white'
-                        }`}
-                        title={cameraOff ? 'Encender cámara' : 'Apagar cámara'}
-                      >
-                        {cameraOff ? (
-                          <VideoOff className="w-4 h-4" />
-                        ) : (
+                  <button
+                    type="button"
+                    onClick={toggleCamera}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold cursor-pointer ${
+                      sourceMode === 'screen'
+                        ? facecamEnabled
+                          ? 'bg-[#22C55E] text-white'
+                          : 'bg-[#262626] hover:bg-[#363636] text-white'
+                        : cameraOff
+                        ? 'bg-white text-black'
+                        : 'bg-[#262626] text-white'
+                    }`}
+                    title={
+                      sourceMode === 'screen'
+                        ? facecamEnabled
+                          ? 'Quitar mi cámara de la pantalla'
+                          : 'Poner mi cámara en una esquina'
+                        : cameraOff
+                        ? 'Encender cámara'
+                        : 'Apagar cámara'
+                    }
+                  >
+                    {sourceMode === 'screen' ? (
+                      <>
+                        {facecamEnabled ? (
                           <Video className="w-4 h-4" />
+                        ) : (
+                          <VideoOff className="w-4 h-4" />
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleFlipCamera()}
-                        className="p-2.5 rounded-full bg-[#262626] text-white cursor-pointer"
-                        title="Cambiar cámara"
-                      >
-                        <RefreshCw className="w-4 h-4" />
-                      </button>
-                    </>
+                        <span>{facecamEnabled ? 'Cámara ON' : '+ Cámara'}</span>
+                      </>
+                    ) : cameraOff ? (
+                      <VideoOff className="w-4 h-4" />
+                    ) : (
+                      <Video className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  {sourceMode === 'screen' && facecamEnabled && (
+                    <button
+                      type="button"
+                      onClick={cycleFacecamCorner}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-full bg-[#262626] hover:bg-[#363636] text-[11px] font-semibold text-white cursor-pointer"
+                      title="Mover cámara de esquina"
+                    >
+                      <CornerDownRight className="w-3.5 h-3.5" />
+                      <span>Esquina</span>
+                    </button>
+                  )}
+
+                  {sourceMode === 'camera' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleFlipCamera()}
+                      className="p-2.5 rounded-full bg-[#262626] text-white cursor-pointer"
+                      title="Cambiar cámara"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
                   )}
 
                   {canShareScreen && (
@@ -1302,7 +1576,7 @@ export function LiveRoomModal({
                       {sourceMode === 'screen' ? (
                         <>
                           <MonitorOff className="w-4 h-4" />
-                          <span>Volver a cámara</span>
+                          <span>Solo cámara</span>
                         </>
                       ) : (
                         <>
@@ -1389,31 +1663,65 @@ export function LiveRoomModal({
                       {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                     </button>
 
-                    {sourceMode === 'camera' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={toggleCamera}
-                          className={`p-2 rounded-full backdrop-blur-md cursor-pointer ${
-                            cameraOff ? 'bg-white text-black' : 'bg-black/60 text-white border border-white/15'
-                          }`}
-                          title={cameraOff ? 'Encender cámara' : 'Apagar cámara'}
-                        >
-                          {cameraOff ? (
-                            <VideoOff className="w-4 h-4" />
+                    <button
+                      type="button"
+                      onClick={toggleCamera}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md cursor-pointer ${
+                        sourceMode === 'screen'
+                          ? facecamEnabled
+                            ? 'bg-[#22C55E] text-white'
+                            : 'bg-black/60 hover:bg-black/80 text-white border border-white/15'
+                          : cameraOff
+                          ? 'bg-white text-black'
+                          : 'bg-black/60 text-white border border-white/15'
+                      }`}
+                      title={
+                        sourceMode === 'screen'
+                          ? facecamEnabled
+                            ? 'Quitar cámara de la pantalla'
+                            : 'Poner mi cámara encima'
+                          : cameraOff
+                          ? 'Encender cámara'
+                          : 'Apagar cámara'
+                      }
+                    >
+                      {sourceMode === 'screen' ? (
+                        <>
+                          {facecamEnabled ? (
+                            <Video className="w-3.5 h-3.5" />
                           ) : (
-                            <Video className="w-4 h-4" />
+                            <VideoOff className="w-3.5 h-3.5" />
                           )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleFlipCamera()}
-                          className="p-2 rounded-full bg-black/60 text-white border border-white/15 backdrop-blur-md cursor-pointer"
-                          title="Cambiar cámara"
-                        >
-                          <RefreshCw className="w-4 h-4" />
-                        </button>
-                      </>
+                          <span>{facecamEnabled ? 'Cámara ON' : '+ Cámara'}</span>
+                        </>
+                      ) : cameraOff ? (
+                        <VideoOff className="w-4 h-4" />
+                      ) : (
+                        <Video className="w-4 h-4" />
+                      )}
+                    </button>
+
+                    {sourceMode === 'screen' && facecamEnabled && (
+                      <button
+                        type="button"
+                        onClick={cycleFacecamCorner}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/60 hover:bg-black/80 text-[11px] font-semibold text-white border border-white/15 backdrop-blur-md cursor-pointer"
+                        title="Mover cámara de esquina"
+                      >
+                        <CornerDownRight className="w-3.5 h-3.5" />
+                        <span>Esquina</span>
+                      </button>
+                    )}
+
+                    {sourceMode === 'camera' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleFlipCamera()}
+                        className="p-2 rounded-full bg-black/60 text-white border border-white/15 backdrop-blur-md cursor-pointer"
+                        title="Cambiar cámara"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </button>
                     )}
 
                     {canShareScreen && (
@@ -1438,7 +1746,7 @@ export function LiveRoomModal({
                         {sourceMode === 'screen' ? (
                           <>
                             <MonitorOff className="w-3.5 h-3.5" />
-                            <span>Cámara</span>
+                            <span>Solo cámara</span>
                           </>
                         ) : (
                           <>
